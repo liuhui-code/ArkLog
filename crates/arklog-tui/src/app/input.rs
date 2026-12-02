@@ -212,7 +212,7 @@ impl TerminalApp {
                 let result = self
                     .controller
                     .state_mut()
-                    .apply_filter(query)
+                    .request_filter(query)
                     .and_then(|_| self.persist_history());
                 self.record(result);
                 self.input_mode = InputMode::Normal;

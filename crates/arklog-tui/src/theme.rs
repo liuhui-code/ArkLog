@@ -216,3 +216,6 @@ pub(crate) fn input_selection(tone: Tone) -> Style {
 pub(crate) fn input_suggestion() -> Style {
     text(Tone::Muted)
 }
+pub const DECORATION_PENDING: &str = " · DECORATING";
+pub const INDEXING: &str = " · INDEXING";
+pub const DECORATION_DEFERRED: &str = " · DECORATION DEFERRED (WINDOW LIMIT)";

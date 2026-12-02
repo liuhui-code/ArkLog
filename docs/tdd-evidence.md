@@ -2,6 +2,20 @@
 
 Parent state: new repository with no history. ArkLine reference revision: `e8e91334ecc71db172be01d623c79cafb731987d`.
 
+## Live regex latency: bounded capture, decoration and indexing
+
+Specification and fixed industry references: `docs/specs/live-filter-latency.md`.
+Baseline `1b18ba3`; no real HDC or existing log process used.
+
+- RED `cargo test -p arklog --test live_schedule`: the public scheduling seam did not exist. GREEN: a busy turn polls input without idle sleeping; frames are independently paced and idle waits remain bounded. The controller enforces both a batch and a cooperative time budget.
+- RED `cargo test -p arklog --test decorations`: no deferred-decoration/cache interface existed. GREEN: full-source matching is compared to `Regex::find_iter`, including anchors, greedy alternatives, empty matches, Unicode and off-screen matches. Completed work is reused; query changes abandon old partial ranges; retention is bounded. Public UI tests verify intact original text, Level style, explicit pending/indexing status and eventual exact decoration.
+- After those changes, a release million-record memory probe still measured 201ms synchronous filtering. RED `cargo test -p arklog --test session_store filter_rebuild_yields`: no incremental/cancellable query interface existed. GREEN: seven-record turns yield, changing queries clears the superseded prefix, and appends during scanning are returned once in original order. Additional regression coverage checks Find changes, invalid queries and clear during scanning. Existing level-editor tests now pump the scheduled scan before asserting the final view; query/history/completion assertions remain intact.
+- RED `cargo test -p arklog --test decorations following_one`: a followed record moved up one row lost its completed highlight ranges. GREEN: unwrapped geometry excludes irrelevant remaining viewport height, preserving the cached decoration on row movement.
+
+- RED `cargo test -p arklog --test session_store pending_scan_reader`: the active 64KiB scan buffer was missing from the retained heap estimate. GREEN: the buffer is counted while scanning and released at completion. The full source-limit check also caught `state.rs` exceeding 500 lines; extracting the query methods preserved the interface and restored GREEN without weakening the constraint.
+
+The existing synchronous store/snapshot APIs remain available for noninteractive tests; the production Filter Enter handler uses the cooperative request API, and the production draw path uses prepared decorations. A/B tooling, trace definitions, overload assumptions, independent legacy measurements and full required checks are in `docs/evidence/live-filter-latency/`.
+
 ## Windows disconnect and reconnect lifecycle
 
 The reported symptom is an online device snapshot with HiLog stuck in STOPPED
@@ -900,3 +914,25 @@ release workflow suite then passed all four tests. Final `pnpm test` and
 test run could not bind the MCP loopback port; all required checks passed when
 rerun with local port access. The release memory probe passed 100,000 records
 at 13,062,144 bytes peak RSS against the 52,428,800-byte budget.
+
+## v0.2.15 release preflight (2026-12-02)
+
+The remote main and latest published release were verified as `1b18ba3` and
+v0.2.14; the v0.2.15 tag and release were unoccupied. RED:
+`release_package_version_is_v0_2_15` failed against 0.2.14 before updating the
+root package, Rust package and Cargo.lock. GREEN: all four release-workflow
+regressions passed. The existing three-platform tag-triggered workflow remains
+unchanged (Windows x86_64, macOS x86_64, macOS aarch64).
+
+At version 0.2.15, `pnpm test`, `pnpm build`, `cargo test --workspace`,
+`cargo check -p arklog`, formatting and diff checks all passed. The 100,000-line
+release memory probe passed with 13,004,800 bytes peak RSS against 52,428,800
+bytes. Product sources did not change during version preparation, so the
+previously verified A/B and independent legacy results were retained.
+
+The public candidate set was reviewed against an explicit task allowlist. The
+evidence directory contains only synthetic aggregates, source hashes and
+reproduction instructions; no raw device logs, credentials, private home paths,
+binaries or temporary build/trace archives are included. Existing user log
+processes were not controlled. Release notes explicitly retain the unmodified
+legacy-host and unverified physical-HDC boundaries.

@@ -3,6 +3,7 @@ use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use regex::{Regex, RegexBuilder};
 
@@ -27,6 +28,11 @@ impl Drop for SessionDirectory {
     }
 }
 
+struct QueryRebuild {
+    reader: BufReader<File>,
+    next_raw: u64,
+}
+
 pub struct SessionLogStore {
     directory: Arc<SessionDirectory>,
     data_writer: Option<BufWriter<File>>,
@@ -48,6 +54,7 @@ pub struct SessionLogStore {
     find_query: String,
     find: Option<Regex>,
     last_rebuild_work: QueryRebuildWork,
+    query_rebuild: Option<QueryRebuild>,
 }
 
 impl SessionLogStore {
@@ -79,6 +86,7 @@ impl SessionLogStore {
             find_query: String::new(),
             find: None,
             last_rebuild_work: QueryRebuildWork::default(),
+            query_rebuild: None,
         })
     }
 
@@ -111,7 +119,18 @@ impl SessionLogStore {
         self.visible_count
     }
 
+    /// Synchronous convenience for non-interactive callers.
     pub fn set_filter(&mut self, query: &str) -> Result<(), String> {
+        self.request_filter(query)?;
+        while self.is_indexing() {
+            self.pump_query_index(usize::MAX, Duration::MAX)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Replace the current scan; no superseded task can publish afterwards.
+    pub fn request_filter(&mut self, query: &str) -> Result<(), String> {
         self.last_rebuild_work = QueryRebuildWork::default();
         let unchanged = self.filter_valid && self.filter_query == query;
         if unchanged {
@@ -150,8 +169,7 @@ impl SessionLogStore {
         self.filter_query = query.to_string();
         self.minimum_level = minimum_level;
         self.filter_valid = true;
-        self.rebuild_query_indexes()
-            .map_err(|error| error.to_string())
+        self.begin_query_index().map_err(|error| error.to_string())
     }
 
     pub fn set_find(&mut self, query: &str) -> io::Result<()> {
@@ -187,6 +205,10 @@ impl SessionLogStore {
 
     pub fn find_count(&self) -> u64 {
         self.find_count
+    }
+
+    pub(crate) fn active_find(&self) -> Option<&Regex> {
+        self.find.as_ref()
     }
 
     pub(crate) fn active_filter(&self) -> Option<&Regex> {
@@ -251,6 +273,10 @@ impl SessionLogStore {
             + self.filter_query.capacity()
             + self.filter.as_ref().map_or(0, |_| REGEX_COMPILED_LIMIT)
             + self.find.as_ref().map_or(0, |_| FIND_COMPILED_LIMIT)
+            + self
+                .query_rebuild
+                .as_ref()
+                .map_or(0, |scan| scan.reader.capacity())
             + self.data_writer.as_ref().map_or(0, BufWriter::capacity)
             + self
                 .raw_index_writer
@@ -275,13 +301,22 @@ impl SessionLogStore {
             self.raw_index_writer.as_mut().expect("raw index writer"),
             data_offset,
         )?;
+        if self.query_rebuild.is_none() {
+            self.index_line(self.raw_count, line)?;
+        }
+        self.data_bytes += 8 + line.len() as u64;
+        self.raw_count += 1;
+        Ok(())
+    }
+
+    fn index_line(&mut self, raw_index: u64, line: &str) -> io::Result<()> {
         if self.filter_matches(line) {
             let visible_index = self.visible_count;
             append_u64(
                 self.visible_index_writer
                     .as_mut()
                     .expect("visible index writer"),
-                self.raw_count,
+                raw_index,
             )?;
             self.visible_count += 1;
             if self.find_matches(line) {
@@ -292,52 +327,59 @@ impl SessionLogStore {
                 self.find_count += 1;
             }
         }
-        self.data_bytes += 8 + line.len() as u64;
-        self.raw_count += 1;
         Ok(())
     }
 
-    fn rebuild_query_indexes(&mut self) -> io::Result<()> {
-        self.flush()?;
-        let filter = self.filter.clone();
-        let filter_valid = self.filter_valid;
-        let minimum_level = self.minimum_level;
-        let find = self.find.clone();
-        let visible_writer = self
-            .visible_index_writer
-            .as_mut()
-            .expect("visible index writer");
-        visible_writer.get_ref().set_len(0)?;
-        visible_writer.seek(SeekFrom::Start(0))?;
-        let find_writer = self.find_index_writer.as_mut().expect("find index writer");
-        find_writer.get_ref().set_len(0)?;
-        find_writer.seek(SeekFrom::Start(0))?;
-        let mut visible_count = 0;
-        let mut find_count = 0;
-
-        let data_reader = self.data_reader.as_mut().expect("raw data reader");
-        data_reader.seek(SeekFrom::Start(0))?;
-        let mut data_reader = BufReader::with_capacity(64 * 1024, data_reader);
-        for raw_index in 0..self.raw_count {
-            let line = read_next_record(&mut data_reader)?;
-            if line_matches_filter(&line, filter_valid, minimum_level, filter.as_ref()) {
-                append_u64(visible_writer, raw_index)?;
-                if find.as_ref().is_some_and(|find| find.is_match(&line)) {
-                    append_u64(find_writer, visible_count)?;
-                    find_count += 1;
-                }
-                visible_count += 1;
-            }
+    fn begin_query_index(&mut self) -> io::Result<()> {
+        self.query_rebuild = None;
+        self.clear_visible_index()?;
+        if self.raw_count > 0 {
+            self.query_rebuild = Some(QueryRebuild {
+                reader: BufReader::with_capacity(
+                    64 * 1024,
+                    File::open(self.directory.0.join("raw.log"))?,
+                ),
+                next_raw: 0,
+            });
         }
-        visible_writer.flush()?;
-        find_writer.flush()?;
-        self.visible_count = visible_count;
-        self.find_count = find_count;
-        self.last_rebuild_work.raw_records_scanned = self.raw_count;
         Ok(())
+    }
+
+    pub fn is_indexing(&self) -> bool {
+        self.query_rebuild.is_some()
+    }
+
+    /// Current-query prefixes are published in capture order. New appends are
+    /// written once and scanned by this same cursor, never indexed twice.
+    pub fn pump_query_index(&mut self, max_records: usize, budget: Duration) -> io::Result<bool> {
+        let Some(mut scan) = self.query_rebuild.take() else {
+            return Ok(false);
+        };
+        let started = Instant::now();
+        let mut processed = 0;
+        let result: io::Result<()> = (|| {
+            self.data_writer.as_mut().expect("raw writer").flush()?;
+            while scan.next_raw < self.raw_count
+                && processed < max_records
+                && started.elapsed() < budget
+            {
+                let line = read_next_record(&mut scan.reader)?;
+                self.index_line(scan.next_raw, &line)?;
+                scan.next_raw += 1;
+                processed += 1;
+            }
+            Ok(())
+        })();
+        self.last_rebuild_work.raw_records_scanned = scan.next_raw;
+        if scan.next_raw < self.raw_count {
+            self.query_rebuild = Some(scan);
+        }
+        result?;
+        Ok(processed > 0)
     }
 
     fn invalidate_filter(&mut self) -> Result<(), String> {
+        self.query_rebuild = None;
         self.filter = None;
         self.filter_valid = false;
         self.clear_visible_index()
@@ -444,6 +486,7 @@ impl SessionLogStore {
 
 impl Drop for SessionLogStore {
     fn drop(&mut self) {
+        drop(self.query_rebuild.take());
         drop(self.data_writer.take());
         drop(self.data_reader.take());
         drop(self.raw_index_writer.take());

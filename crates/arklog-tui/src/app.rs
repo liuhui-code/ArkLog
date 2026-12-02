@@ -1,23 +1,20 @@
 use crate::{mouse_capture::MouseCapture, system_clipboard::SystemClipboard};
 use arklog::{
-    app_layout, render_app, ActionStatus, AppView, ArkLogController, ExecutionLog, InputMode,
-    LogTab, McpRuntime, OverlayMode, RuntimeDiagnostics, TextInput,
+    app_layout, render_app_with_decorations, ActionStatus, AppView, ArkLogController,
+    DecorationCache, DecorationViewport, ExecutionLog, InputMode, LiveSchedule, LogTab, McpRuntime,
+    OverlayMode, RuntimeDiagnostics, TextInput,
 };
 use ratatui::{
     crossterm::event::{self, Event, KeyEventKind, MouseEvent},
     layout::Rect,
     DefaultTerminal,
 };
-use std::{
-    io,
-    time::{Duration, Instant},
-};
+use std::{io, time::Instant};
 
 mod actions;
 mod history;
 mod input;
 pub(crate) use history::history_path;
-const MAX_LOG_BATCHES_PER_TICK: usize = 8;
 #[cfg(test)]
 mod suggestion_tests;
 #[cfg(test)]
@@ -36,6 +33,7 @@ pub(crate) struct TerminalApp {
     diagnostics: Option<RuntimeDiagnostics>,
     trace_clear_frame: bool,
     history_path: Option<std::path::PathBuf>,
+    decorations: DecorationCache,
 }
 
 struct RedrawState {
@@ -92,6 +90,7 @@ impl TerminalApp {
             diagnostics,
             trace_clear_frame: false,
             history_path: None,
+            decorations: DecorationCache::new(),
         }
     }
 
@@ -102,13 +101,15 @@ impl TerminalApp {
     ) -> io::Result<()> {
         let mut mouse_capture = MouseCapture::new(io::stdout());
         let mut redraw = RedrawState::new();
+        let mut schedule = LiveSchedule::new(Instant::now());
         while !self.should_quit {
             mouse_capture.set_enabled(self.browsing_hilog())?;
-            match self
-                .controller
-                .pump_log_batches_limited(MAX_LOG_BATCHES_PER_TICK)
-            {
-                Ok(batch_count) => redraw.mark_if(batch_count > 0),
+            let mut capture_busy = false;
+            match self.controller.pump_live_log_batches() {
+                Ok(batch_count) => {
+                    capture_busy = batch_count > 0;
+                    redraw.mark_if(capture_busy);
+                }
                 Err(error) => {
                     self.record_background_error(error);
                     redraw.mark();
@@ -125,7 +126,23 @@ impl TerminalApp {
                 mcp.pump(&mut self.controller);
             }
             self.observe_runtime();
-            if redraw.take() {
+            match self
+                .controller
+                .state_mut()
+                .pump_query_index(arklog::QUERY_SCAN_RECORDS, arklog::QUERY_SCAN_BUDGET)
+            {
+                Ok(changed) => redraw.mark_if(changed),
+                Err(error) => {
+                    self.record_background_error(error.to_string());
+                    redraw.mark();
+                }
+            }
+            self.decorations.configure(
+                self.controller.state().active_filter(),
+                self.controller.state().active_find(),
+            );
+            redraw.mark_if(self.decorations.pump(arklog::DECORATION_BUDGET));
+            if schedule.draw_due(Instant::now()) && redraw.take() {
                 let trace_clear_frame = std::mem::take(&mut self.trace_clear_frame);
                 let frame_started = Instant::now();
                 if trace_clear_frame {
@@ -143,10 +160,22 @@ impl TerminalApp {
                 let window_start = window.start_record;
                 let window_start_cell = window.start_cell;
                 let lines = window.records;
+                let mut decorations = self.decorations.prepare(
+                    &lines,
+                    window_start,
+                    DecorationViewport {
+                        width: geometry.log_content_width,
+                        height: geometry.log_content_height,
+                        horizontal_offset: self.controller.state().horizontal_offset(),
+                        soft_wrap: self.controller.state().soft_wrap(),
+                        start_cell: window_start_cell,
+                    },
+                );
+                decorations.indexing = self.controller.state().is_indexing();
                 terminal.draw(|frame| {
                     let state = self.controller.state();
                     let device = self.controller.selected_device();
-                    render_app(
+                    render_app_with_decorations(
                         frame,
                         AppView {
                             device_id: device.map(|device| device.id.as_str()),
@@ -182,8 +211,10 @@ impl TerminalApp {
                             selected_fault: self.controller.selected_fault(),
                             fault_scroll: self.fault_scroll,
                         },
+                        &decorations,
                     );
                 })?;
+                schedule.did_draw(Instant::now());
                 if trace_clear_frame {
                     if let Some(diagnostics) = &self.diagnostics {
                         diagnostics.record_clear_frame_finished(frame_started.elapsed());
@@ -191,7 +222,12 @@ impl TerminalApp {
                 }
             }
 
-            if event::poll(Duration::from_millis(30))? {
+            if event::poll(schedule.event_wait(
+                capture_busy
+                    || self.decorations.has_work()
+                    || self.controller.state().is_indexing(),
+                Instant::now(),
+            ))? {
                 match event::read()? {
                     Event::Key(key)
                         if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) =>

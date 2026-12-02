@@ -1,85 +1,30 @@
 use crate::{
-    log_geometry::{horizontal_slice, literal_match_ranges_in, wrapped_slices, VisibleGrapheme},
+    decorations::LogDecorations,
+    log_geometry::VisibleGrapheme,
     log_level::{log_level_field, LogLevel},
     theme,
 };
 use ratatui::text::{Line, Span};
-use regex::Regex;
 
-pub(super) fn styled_log_line(
+// Pure rendering: layout and regex searches were prepared outside terminal.draw.
+pub(super) fn styled_decorated_lines(
     raw: &str,
-    filter: Option<&Regex>,
-    find_query: &str,
+    decorations: &LogDecorations,
     current_find: bool,
-    horizontal_offset: u64,
-    content_width: usize,
-    selected: &std::ops::Range<usize>,
-) -> Line<'static> {
-    let level = log_level_field(raw);
-    let visible = horizontal_slice(raw, horizontal_offset, content_width);
-    let visible_bytes = visible_byte_range(&visible.graphemes);
-    let filter_ranges = visible_bytes
-        .as_ref()
-        .map_or_else(Vec::new, |range| regex_match_ranges_in(raw, filter, range));
-    let find_ranges = visible_bytes.as_ref().map_or_else(Vec::new, |range| {
-        literal_match_ranges_in(raw, find_query, range)
-    });
-    let mut spans = Vec::new();
-    if visible.hidden_left {
-        spans.push(Span::styled(
-            theme::LEFT_OVERFLOW_MARKER,
-            theme::overflow_marker(current_find),
-        ));
-    }
-    spans.extend(styled_graphemes(
-        visible.graphemes,
-        level.as_ref(),
-        &filter_ranges,
-        &find_ranges,
-        current_find,
-        selected,
-    ));
-    if visible.hidden_right {
-        spans.push(Span::styled(
-            theme::RIGHT_OVERFLOW_MARKER,
-            theme::overflow_marker(current_find),
-        ));
-    }
-    Line::from(spans)
-}
-
-pub(super) fn styled_wrapped_log_lines(
-    raw: &str,
-    filter: Option<&Regex>,
-    find_query: &str,
-    current_find: bool,
-    start_cell: u64,
-    content_width: usize,
-    limit: usize,
     selected: &std::ops::Range<usize>,
 ) -> Vec<Line<'static>> {
     let level = log_level_field(raw);
-    let rows = wrapped_slices(raw, start_cell, content_width, limit);
-    let visible_bytes = rows.iter().flat_map(|row| row.graphemes.iter()).fold(
-        None,
-        |range: Option<std::ops::Range<usize>>, grapheme| {
-            Some(match range {
-                Some(range) => {
-                    range.start.min(grapheme.source.start)..range.end.max(grapheme.source.end)
-                }
-                None => grapheme.source.clone(),
-            })
-        },
-    );
-    let filter_ranges = visible_bytes
-        .as_ref()
-        .map_or_else(Vec::new, |range| regex_match_ranges_in(raw, filter, range));
-    let find_ranges = visible_bytes.as_ref().map_or_else(Vec::new, |range| {
-        literal_match_ranges_in(raw, find_query, range)
-    });
-    rows.into_iter()
+    decorations
+        .rows
+        .iter()
         .map(|row| {
             let mut spans = Vec::new();
+            if row.hidden_left {
+                spans.push(Span::styled(
+                    theme::LEFT_OVERFLOW_MARKER,
+                    theme::overflow_marker(current_find),
+                ));
+            }
             if row.continuation {
                 spans.push(Span::styled(
                     theme::WRAPPED_CONTINUATION_MARKER,
@@ -87,36 +32,21 @@ pub(super) fn styled_wrapped_log_lines(
                 ));
             }
             spans.extend(styled_graphemes(
-                row.graphemes,
+                row.graphemes.clone(),
                 level.as_ref(),
-                &filter_ranges,
-                &find_ranges,
+                &decorations.filter_ranges,
+                &decorations.find_ranges,
                 current_find,
                 selected,
             ));
+            if row.hidden_right {
+                spans.push(Span::styled(
+                    theme::RIGHT_OVERFLOW_MARKER,
+                    theme::overflow_marker(current_find),
+                ));
+            }
             Line::from(spans)
         })
-        .collect()
-}
-
-fn visible_byte_range(graphemes: &[VisibleGrapheme]) -> Option<std::ops::Range<usize>> {
-    let first = graphemes.first()?;
-    let last = graphemes.last()?;
-    Some(first.source.start..last.source.end)
-}
-
-fn regex_match_ranges_in(
-    raw: &str,
-    filter: Option<&Regex>,
-    visible: &std::ops::Range<usize>,
-) -> Vec<std::ops::Range<usize>> {
-    filter
-        .into_iter()
-        .flat_map(|filter| filter.find_iter(raw))
-        .skip_while(|found| found.end() <= visible.start)
-        .take_while(|found| found.start() < visible.end)
-        .filter(|found| !found.is_empty())
-        .map(|found| found.range())
         .collect()
 }
 

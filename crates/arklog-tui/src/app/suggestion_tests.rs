@@ -120,6 +120,11 @@ fn level_queries_use_existing_apply_history_and_tab_completion_without_accepting
     app.input = TextInput::new("level:WARN timeout");
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert!(app.action_status.error().is_none());
+    assert!(app.controller.state().is_indexing());
+    app.controller
+        .state_mut()
+        .pump_query_index(1024, std::time::Duration::from_secs(1))
+        .unwrap();
     assert_eq!(
         app.controller.state_mut().visible_window(10).unwrap(),
         ["1 W Timeout"]
@@ -158,6 +163,11 @@ fn builtin_level_completion_uses_tab_undo_and_enter_without_history_or_extra_key
     app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert_eq!(app.controller.state().filter_query(), "level:WARN");
+    assert!(app.controller.state().is_indexing());
+    app.controller
+        .state_mut()
+        .pump_query_index(1024, std::time::Duration::from_secs(1))
+        .unwrap();
     assert_eq!(
         app.controller.state_mut().visible_window(10).unwrap(),
         ["1 W warning"]

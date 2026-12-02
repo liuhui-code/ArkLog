@@ -2,9 +2,11 @@ mod action_status;
 mod agent_query;
 mod background_job;
 mod controller;
+mod decorations;
 mod execution_log;
 mod input_ui;
 mod keymap;
+mod live_schedule;
 mod log_geometry;
 mod log_level;
 mod mcp;
@@ -21,10 +23,15 @@ mod ui;
 pub use action_status::ActionStatus;
 pub use agent_query::{LogExistsQuery, LogQuery, LogQueryPage, LogRecord, LogSnapshot};
 pub use controller::ArkLogController;
+pub use decorations::{DecorationCache, DecorationViewport, LogDecorations, WindowDecorations};
 pub use execution_log::{ExecutionLog, RuntimeDiagnostics, EXECUTION_LOG_MAX_BYTES};
 pub use keymap::{
     AppCommand, CommandContext, CommandKeymap, NavigationAction, NavigationContext,
     NavigationKeymap,
+};
+pub use live_schedule::{
+    LiveSchedule, DECORATION_BUDGET, LIVE_BATCH_LIMIT, LIVE_WORK_BUDGET, QUERY_SCAN_BUDGET,
+    QUERY_SCAN_RECORDS,
 };
 pub use mcp::{serve_mcp, DEFAULT_MCP_PORT};
 pub use mcp_runtime::McpRuntime;
@@ -34,4 +41,7 @@ pub use runtime_state::{ConnectionState, DesiredStream, FaultLogState, StreamAct
 pub use session_store::{QueryRebuildWork, SessionLogStore};
 pub use state::{ArkLogState, DisplayWindow, LogSelection, LogTab};
 pub use text_input::{Clipboard, TextInput, TextInputView};
-pub use ui::{app_layout, render_app, AppLayoutGeometry, AppView, InputMode, OverlayMode};
+pub use ui::{
+    app_layout, render_app, render_app_with_decorations, AppLayoutGeometry, AppView, InputMode,
+    OverlayMode,
+};

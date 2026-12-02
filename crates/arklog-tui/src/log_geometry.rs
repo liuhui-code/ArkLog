@@ -7,6 +7,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::theme;
 
+#[derive(Clone, Debug)]
 pub(crate) struct VisibleGrapheme {
     pub(crate) source: Range<usize>,
     pub(crate) text: String,
@@ -82,24 +83,7 @@ pub(crate) fn first_literal_match_range(text: &str, query: &str) -> Option<Range
         .map(|found| found.range())
 }
 
-pub(crate) fn literal_match_ranges_in(
-    text: &str,
-    query: &str,
-    visible: &Range<usize>,
-) -> Vec<Range<usize>> {
-    let Some(pattern) = literal_pattern(query) else {
-        return Vec::new();
-    };
-    pattern
-        .find_iter(text)
-        .skip_while(|found| found.end() <= visible.start)
-        .take_while(|found| found.start() < visible.end)
-        .filter(|found| !found.is_empty())
-        .map(|found| found.range())
-        .collect()
-}
-
-fn literal_pattern(query: &str) -> Option<regex::Regex> {
+pub(crate) fn literal_pattern(query: &str) -> Option<regex::Regex> {
     if query.is_empty() {
         return None;
     }

@@ -362,6 +362,21 @@ impl ArkLogController {
         self.pump_log_batches_limited(usize::MAX).map(|_| ())
     }
 
+    /// Yield between batches even when the producer keeps the channel full.
+    /// A single batch/match is indivisible, so the time budget is cooperative.
+    pub fn pump_live_log_batches(&mut self) -> Result<usize, String> {
+        let started = Instant::now();
+        let mut processed = 0;
+        while processed < crate::LIVE_BATCH_LIMIT {
+            let count = self.pump_log_batches_limited(1)?;
+            processed += count;
+            if count == 0 || started.elapsed() >= crate::LIVE_WORK_BUDGET {
+                break;
+            }
+        }
+        Ok(processed)
+    }
+
     pub fn pump_log_batches_limited(&mut self, max_batches: usize) -> Result<usize, String> {
         let mut processed = 0;
         while processed < max_batches {

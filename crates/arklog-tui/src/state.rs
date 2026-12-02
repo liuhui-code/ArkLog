@@ -6,6 +6,9 @@ use regex::Regex;
 mod selection;
 pub use selection::LogSelection;
 
+#[path = "state_query.rs"]
+mod query;
+
 use crate::{
     log_geometry::{
         cell_range_for_bytes, display_width, first_literal_match_range, next_wrapped_row_start,
@@ -89,24 +92,6 @@ impl ArkLogState {
         self.store.visible_window(start, height)
     }
 
-    pub fn apply_filter(&mut self, query: impl Into<String>) -> Result<(), String> {
-        self.clear_log_selection();
-        self.filter_query = query.into();
-        self.filter_error = self.store.set_filter(&self.filter_query).err();
-        if self.filter_error.is_none() {
-            self.normalize_current_find();
-            if let Err(error) = self.reveal_current_find(false) {
-                self.filter_error = Some(error.to_string());
-            }
-        }
-        self.follow_latest();
-        let result = self.filter_error.clone().map_or(Ok(()), Err);
-        if result.is_ok() {
-            self.filter_history.record_applied(&self.filter_query);
-        }
-        result
-    }
-
     pub fn filter_query(&self) -> &str {
         &self.filter_query
     }
@@ -140,6 +125,10 @@ impl ArkLogState {
 
     pub fn cancel_filter_history_navigation(&mut self) {
         self.filter_history.cancel_navigation();
+    }
+
+    pub fn active_find(&self) -> Option<&Regex> {
+        self.store.active_find()
     }
 
     pub fn active_filter(&self) -> Option<&Regex> {

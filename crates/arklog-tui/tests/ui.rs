@@ -823,3 +823,89 @@ fn find_cell_sequence(cells: &[ratatui::buffer::Cell], needle: &str) -> usize {
         .position(|window| window.iter().map(|cell| cell.symbol()).collect::<String>() == needle)
         .expect("cell sequence")
 }
+
+#[test]
+fn pending_decorations_show_raw_logs_and_explicit_status_until_exact_ranges_are_ready() {
+    use arklog::{app_layout, render_app_with_decorations, DecorationCache, DecorationViewport};
+    use std::time::Duration;
+    let lines = vec!["01-01 00:00:00.000 120 120 I App/Tag needle".to_owned()];
+    let pattern = Regex::new("needle$").unwrap();
+    let mut cache = DecorationCache::new();
+    cache.configure(Some(&pattern), None);
+    let geometry = app_layout(ratatui::layout::Rect::new(0, 0, 110, 28));
+    let viewport = DecorationViewport {
+        width: geometry.log_content_width,
+        height: geometry.log_content_height,
+        horizontal_offset: 0,
+        soft_wrap: false,
+        start_cell: 0,
+    };
+    let mut decorations = cache.prepare(&lines, 0, viewport);
+    decorations.indexing = true;
+    let view = || AppView {
+        device_id: Some("SYNTHETIC"),
+        device_status: "No devices",
+        devices: &[],
+        selected_device: 0,
+        tab: LogTab::HiLog,
+        stream_state: &StreamState::Stopped,
+        pending_stream_action: None,
+        connection_status: "No devices",
+        fault_status: "Not loaded",
+        action_error: None,
+        raw_count: 1,
+        visible_count: 1,
+        following_latest: true,
+        filter_query: "",
+        active_filter: Some(&pattern),
+        filter_error: None,
+        find_query: "",
+        find_status: (0, 0),
+        current_find_visible_index: None,
+        window_start: 0,
+        window_start_cell: 0,
+        horizontal_offset: 0,
+        soft_wrap: false,
+        log_selection: None,
+        lines: &lines,
+        input_mode: InputMode::Normal,
+        overlay: OverlayMode::None,
+        input: TextInputView::at_end(""),
+        fault_result: None,
+        selected_fault: 0,
+        fault_scroll: 0,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(110, 28)).unwrap();
+    terminal
+        .draw(|f| render_app_with_decorations(f, view(), &decorations))
+        .unwrap();
+    let text: String = terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|c| c.symbol())
+        .collect();
+    assert!(text.contains("DECORATING"));
+    assert!(text.contains("INDEXING"));
+    assert!(text.contains(&lines[0]));
+    let location = find_cell_sequence(terminal.backend().buffer().content(), "needle");
+    let neutral = terminal.backend().buffer().content()[location].fg;
+    while cache.has_work() {
+        cache.pump(Duration::from_millis(1));
+    }
+    let ready = cache.prepare(&lines, 0, viewport);
+    terminal
+        .draw(|f| render_app_with_decorations(f, view(), &ready))
+        .unwrap();
+    let text: String = terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|c| c.symbol())
+        .collect();
+    assert!(!text.contains("DECORATING"));
+    assert!(text.contains(&lines[0]));
+    assert_ne!(terminal.backend().buffer().content()[location].fg, neutral);
+}

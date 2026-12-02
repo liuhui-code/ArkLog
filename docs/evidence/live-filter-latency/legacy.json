@@ -1,0 +1,34 @@
+[
+  {
+    "legacy": "session",
+    "size": 100000,
+    "appendMs": 64.8540129999999,
+    "filterMs": 9.142127000000073
+  },
+  {
+    "legacy": "session",
+    "size": 1000000,
+    "appendMs": 722.1637149999997,
+    "filterMs": 103.41661900000008
+  },
+  {
+    "legacy": "highlight",
+    "query": "a",
+    "lineBytes": 4106,
+    "elapsedMs": 1.2341550000001007,
+    "matches": 4096
+  },
+  {
+    "legacy": "highlight",
+    "query": ".*Z|a",
+    "lineBytes": 4106,
+    "elapsedMs": 24.758690000000115,
+    "matches": 4096
+  },
+  {
+    "legacy": "React-jsdom",
+    "lines": 10000,
+    "displayMs": 45.53543499999978,
+    "filterInputToCommitMs": 21.603062000000136
+  }
+]

@@ -13,7 +13,8 @@ use crate::{
 };
 
 mod log_lines;
-use log_lines::{styled_log_line, styled_wrapped_log_lines};
+use crate::{DecorationCache, DecorationViewport, WindowDecorations};
+use log_lines::styled_decorated_lines;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputMode {
@@ -92,7 +93,32 @@ pub fn app_layout(area: Rect) -> AppLayoutGeometry {
     }
 }
 
+/// Synchronous snapshot convenience. The live terminal uses prepared decorations.
 pub fn render_app(frame: &mut Frame, view: AppView<'_>) {
+    let geometry = app_layout(frame.area());
+    let mut cache = DecorationCache::new();
+    let find = crate::log_geometry::literal_pattern(view.find_query);
+    cache.configure(view.active_filter, find.as_ref());
+    let viewport = DecorationViewport {
+        width: geometry.log_content_width,
+        height: geometry.log_content_height,
+        horizontal_offset: view.horizontal_offset,
+        soft_wrap: view.soft_wrap,
+        start_cell: view.window_start_cell,
+    };
+    cache.prepare(view.lines, view.window_start, viewport);
+    while cache.has_work() {
+        cache.pump(std::time::Duration::from_millis(10));
+    }
+    let decorations = cache.prepare(view.lines, view.window_start, viewport);
+    render_app_with_decorations(frame, view, &decorations);
+}
+
+pub fn render_app_with_decorations(
+    frame: &mut Frame,
+    view: AppView<'_>,
+    decorations: &WindowDecorations,
+) {
     frame.render_widget(Block::new().style(theme::canvas()), frame.area());
     if frame.area().width < theme::MIN_TERMINAL_WIDTH
         || frame.area().height < theme::MIN_TERMINAL_HEIGHT
@@ -109,7 +135,7 @@ pub fn render_app(frame: &mut Frame, view: AppView<'_>) {
         render_devices(frame, layout.workspace, &view);
     } else {
         match view.tab {
-            LogTab::HiLog => render_hilog(frame, layout.workspace, &view),
+            LogTab::HiLog => render_hilog(frame, layout.workspace, &view, decorations),
             LogTab::FaultLog => render_fault_log(frame, layout.workspace, &view),
         }
     }
@@ -364,8 +390,12 @@ fn render_devices(frame: &mut Frame, area: Rect, view: &AppView<'_>) {
     );
 }
 
-fn render_hilog(frame: &mut Frame, area: Rect, view: &AppView<'_>) {
-    let content_width = theme::panel_content_width(area.width);
+fn render_hilog(
+    frame: &mut Frame,
+    area: Rect,
+    view: &AppView<'_>,
+    decorations: &WindowDecorations,
+) {
     let content_height = theme::panel_content_height(area.height);
     let mut lines = Vec::with_capacity(content_height);
     for (offset, raw) in view.lines.iter().enumerate() {
@@ -374,32 +404,8 @@ fn render_hilog(frame: &mut Frame, area: Rect, view: &AppView<'_>) {
         let selected = view.log_selection.map_or(0..0, |selection| {
             selection.range_for_record(visible_index, raw.len())
         });
-        if view.soft_wrap {
-            let start_cell = if offset == 0 {
-                view.window_start_cell
-            } else {
-                0
-            };
-            lines.extend(styled_wrapped_log_lines(
-                raw,
-                view.active_filter,
-                view.find_query,
-                current,
-                start_cell,
-                content_width,
-                content_height.saturating_sub(lines.len()),
-                &selected,
-            ));
-        } else {
-            lines.push(styled_log_line(
-                raw,
-                view.active_filter,
-                view.find_query,
-                current,
-                view.horizontal_offset,
-                content_width,
-                &selected,
-            ));
+        if let Some(decoration) = decorations.lines.get(offset) {
+            lines.extend(styled_decorated_lines(raw, decoration, current, &selected));
         }
         if lines.len() == content_height {
             break;
@@ -412,8 +418,23 @@ fn render_hilog(frame: &mut Frame, area: Rect, view: &AppView<'_>) {
     };
     let wrap = if view.soft_wrap { " · WRAP ON" } else { "" };
     let title = format!(
-        " {mode}{wrap} · {} / {} VISIBLE · FIND {}/{} ",
-        view.visible_count, view.raw_count, view.find_status.0, view.find_status.1
+        " {mode}{wrap}{}{} · {} / {} VISIBLE · FIND {}/{} ",
+        if decorations.indexing {
+            theme::INDEXING
+        } else {
+            ""
+        },
+        if decorations.deferred {
+            theme::DECORATION_DEFERRED
+        } else if decorations.pending {
+            theme::DECORATION_PENDING
+        } else {
+            ""
+        },
+        view.visible_count,
+        view.raw_count,
+        view.find_status.0,
+        view.find_status.1
     );
     frame.render_widget(Paragraph::new(lines).block(theme::panel(title)), area);
 }

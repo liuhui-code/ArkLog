@@ -342,3 +342,81 @@ fn query_rebuilds_scan_raw_logs_once_and_find_only_scans_visible_records() {
     assert_eq!(find_work.visible_records_scanned, 2);
     assert_eq!(store.find_count(), 1);
 }
+
+#[test]
+fn filter_rebuild_yields_cancels_and_includes_appends_once_in_source_order() {
+    use std::time::Duration;
+    let mut store = SessionLogStore::new().unwrap();
+    store
+        .append_lines((0..100).map(|i| format!("old keep {i}")))
+        .unwrap();
+    store.request_filter("old").unwrap();
+    assert!(store.is_indexing());
+    store.pump_query_index(7, Duration::from_secs(1)).unwrap();
+    assert_eq!(store.visible_count(), 7);
+    store.append_lines(["new keep 100", "drop 101"]).unwrap();
+    store.request_filter("keep").unwrap();
+    assert_eq!(
+        store.visible_count(),
+        0,
+        "old query's partial results are cancelled"
+    );
+    store.pump_query_index(7, Duration::from_secs(1)).unwrap();
+    assert_eq!(store.visible_count(), 7);
+    store.append_lines(["new keep 102"]).unwrap();
+    while store.is_indexing() {
+        store.pump_query_index(7, Duration::from_secs(1)).unwrap();
+    }
+    let visible = store.visible_window(0, 200).unwrap();
+    let mut expected: Vec<_> = (0..100).map(|i| format!("old keep {i}")).collect();
+    expected.extend(["new keep 100".to_string(), "new keep 102".to_string()]);
+    assert_eq!(visible, expected);
+    assert_eq!(store.raw_count(), 103);
+}
+
+#[test]
+fn find_changes_invalid_queries_and_clear_cannot_revive_a_cancelled_scan() {
+    use std::time::Duration;
+    let mut store = SessionLogStore::new().unwrap();
+    store
+        .append_lines(["keep alpha", "keep beta", "drop alpha"])
+        .unwrap();
+    store.request_filter("keep").unwrap();
+    store.pump_query_index(1, Duration::from_secs(1)).unwrap();
+    store.set_find("beta").unwrap();
+    store.append_lines(["keep beta tail"]).unwrap();
+    while store.is_indexing() {
+        store.pump_query_index(1, Duration::from_secs(1)).unwrap();
+    }
+    assert_eq!(store.find_count(), 2);
+    assert_eq!(store.find_visible_index(0).unwrap(), Some(1));
+    assert_eq!(store.find_visible_index(1).unwrap(), Some(2));
+    store.request_filter("alpha").unwrap();
+    assert!(store.request_filter("(").is_err());
+    assert!(!store.is_indexing());
+    store
+        .append_lines(["keep beta hidden by invalid regex"])
+        .unwrap();
+    assert_eq!(store.visible_count(), 0);
+    store.request_filter("keep").unwrap();
+    store.clear().unwrap();
+    assert!(!store.is_indexing());
+    store.append_lines(["keep beta after clear"]).unwrap();
+    assert_eq!(
+        store.visible_window(0, 10).unwrap(),
+        ["keep beta after clear"]
+    );
+    assert_eq!(store.find_count(), 1);
+}
+
+#[test]
+fn pending_scan_reader_is_included_in_the_retained_heap_budget() {
+    let mut store = SessionLogStore::new().unwrap();
+    store.append_lines(["keep", "drop"]).unwrap();
+    store.set_filter("keep").unwrap();
+    let settled = store.retained_heap_bytes();
+    store.request_filter("drop").unwrap();
+    assert!(store.retained_heap_bytes() >= settled + 64 * 1024);
+    store.set_filter("drop").unwrap();
+    assert_eq!(store.retained_heap_bytes(), settled);
+}
