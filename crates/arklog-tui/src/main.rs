@@ -20,6 +20,35 @@ const WINDOWS_TERMINAL_CHILD_ARG: &str = "--windows-terminal-child";
 const WINDOWS_TERMINAL_ARG: &str = "--windows-terminal";
 
 fn main() -> io::Result<()> {
+    if env::args().skip(1).eq(["update", "--help"]) {
+        println!(
+            "Usage: arklog update\nCheck for a new release and update this executable in place."
+        );
+        return Ok(());
+    }
+    if env::args().nth(1).as_deref() == Some("update") && env::args().nth(2).is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Usage: arklog update",
+        ));
+    }
+    if env::args().nth(1).as_deref() == Some("update") {
+        use arklog::updater::{update, GithubBackend, Platform, UpdateOutcome};
+        let current = env!("CARGO_PKG_VERSION");
+        println!("ArkLog {current}: checking for updates...");
+        let mut backend = GithubBackend::new()?;
+        match update(current, Platform::current(), &mut backend)? {
+            UpdateOutcome::AlreadyLatest { current, latest } => {
+                println!(
+                    "Already up to date: {current} (latest release: {latest}). No download needed."
+                );
+            }
+            UpdateOutcome::Updated { previous, version } => {
+                println!("Updated ArkLog {previous} -> {version}. Restart ArkLog to use the new version.");
+            }
+        }
+        return Ok(());
+    }
     if env::args().nth(1).as_deref() == Some("--mcp") {
         let port = configured_mcp_port()?.unwrap_or(DEFAULT_MCP_PORT);
         return serve_mcp(io::stdin().lock(), io::stdout().lock(), port);

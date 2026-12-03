@@ -41,6 +41,30 @@ chmod +x ArkLog-macos-aarch64
 ./ArkLog-macos-aarch64
 ```
 
+### 原地更新
+
+在现有程序所在目录执行，无需重新手动下载或启动日志界面：
+
+```bash
+./ArkLog-macos-aarch64 update
+# Intel Mac 使用 ./ArkLog-macos-x86_64 update
+# 如果已将程序加入 PATH 并命名为 arklog：arklog update
+```
+
+Windows PowerShell：
+
+```powershell
+.\ArkLog-windows-x86_64.exe update
+```
+
+更新命令检查本仓库的最新正式发布版；当前版本相同或更高时不下载、不降级。
+发现新版后下载对应 Windows x64、macOS x64 或 ARM64 的完整程序，检查下载大小，
+然后替换当前可执行文件。新版仍需联网下载；不提供增量或离线更新。
+
+安装目录需要可写权限。替换前会备份原程序；更新失败时尝试恢复，若恢复也失败，
+错误信息会给出保留的原程序备份路径。成功后重新启动 ArkLog 即可使用新版。
+可用 `update --help` 查看命令用法；更新命令不依赖 `hdc`。
+
 要求 Rust 1.85+ 和可用的 HarmonyOS `hdc`：
 
 ```bash

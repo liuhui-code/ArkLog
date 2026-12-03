@@ -19,6 +19,7 @@ mod state;
 mod text_input;
 mod theme;
 mod ui;
+pub mod updater;
 
 pub use action_status::ActionStatus;
 pub use agent_query::{LogExistsQuery, LogQuery, LogQueryPage, LogRecord, LogSnapshot};
