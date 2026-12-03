@@ -2,11 +2,11 @@ use std::fs;
 use std::path::PathBuf;
 
 #[test]
-fn release_package_version_is_v0_2_16() {
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.2.16");
+fn release_package_version_is_v0_2_17() {
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.2.17");
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let package = fs::read_to_string(root.join("package.json")).expect("root package metadata");
-    assert!(package.contains("\"version\": \"0.2.16\""));
+    assert!(package.contains("\"version\": \"0.2.17\""));
 }
 
 #[test]

@@ -144,47 +144,34 @@ pub fn render_app_with_decorations(
 fn render_header(frame: &mut Frame, area: Rect, view: &AppView<'_>) {
     let editing_query = matches!(view.input_mode, InputMode::Filter | InputMode::Find);
     let narrow = area.width < theme::NARROW_CONTROLS_BREAKPOINT;
-    let constraints = if editing_query {
-        [
-            Constraint::Length(theme::EDITING_DEVICE_WIDTH),
-            Constraint::Length(theme::LOG_TABS_WIDTH),
-            Constraint::Fill(1),
-            Constraint::Length(if view.device_id.is_some() {
-                theme::NARROW_STREAM_STATUS_WIDTH
-            } else {
-                theme::HIDDEN_STREAM_WIDTH
-            }),
-        ]
-    } else if view.device_id.is_none() && narrow {
-        [
-            Constraint::Length(theme::NARROW_EMPTY_DEVICE_WIDTH),
-            Constraint::Length(theme::LOG_TABS_WIDTH),
-            Constraint::Fill(1),
-            Constraint::Length(theme::HIDDEN_STREAM_WIDTH),
-        ]
-    } else if view.device_id.is_none() {
-        [
-            Constraint::Length(theme::EMPTY_DEVICE_WIDTH),
-            Constraint::Length(theme::LOG_TABS_WIDTH),
-            Constraint::Fill(1),
-            Constraint::Length(theme::HIDDEN_STREAM_WIDTH),
-        ]
-    } else if narrow {
-        [
-            Constraint::Length(theme::NARROW_DEVICE_WIDTH),
-            Constraint::Length(theme::LOG_TABS_WIDTH),
-            Constraint::Fill(1),
-            Constraint::Length(theme::NARROW_STREAM_STATUS_WIDTH),
-        ]
-    } else {
-        [
-            Constraint::Length(theme::CONNECTED_DEVICE_WIDTH),
-            Constraint::Length(theme::LOG_TABS_WIDTH),
-            Constraint::Fill(1),
-            Constraint::Length(theme::CONNECTED_STREAM_STATUS_WIDTH),
-        ]
+    let query_shows_connection = view.overlay == OverlayMode::None
+        && view.input_mode == InputMode::Normal
+        && is_connection_error(view.connection_status);
+    let show_connection_summary = view.device_id.is_none() && !query_shows_connection;
+    let show_connection_details = view.device_id.is_none() && query_shows_connection;
+    let device_width = match (editing_query, show_connection_details, narrow) {
+        (true, _, _) => theme::EDITING_DEVICE_WIDTH,
+        (false, true, true) => theme::NARROW_EMPTY_DEVICE_WIDTH,
+        (false, true, false) => theme::EMPTY_DEVICE_WIDTH,
+        (false, false, true) => theme::NARROW_DEVICE_WIDTH,
+        (false, false, false) => theme::CONNECTED_DEVICE_WIDTH,
     };
-    let [device, tabs, query, stream] = Layout::horizontal(constraints).areas(area);
+    let status_width = if show_connection_summary {
+        theme::CONNECTION_STATUS_WIDTH
+    } else if view.device_id.is_none() {
+        theme::HIDDEN_STREAM_WIDTH
+    } else if editing_query || narrow {
+        theme::NARROW_STREAM_STATUS_WIDTH
+    } else {
+        theme::CONNECTED_STREAM_STATUS_WIDTH
+    };
+    let [device, tabs, query, stream] = Layout::horizontal([
+        Constraint::Length(device_width),
+        Constraint::Length(theme::LOG_TABS_WIDTH),
+        Constraint::Fill(1),
+        Constraint::Length(status_width),
+    ])
+    .areas(area);
     let pending_hint = match view.pending_stream_action {
         Some(StreamAction::Start) => " · START QUEUED",
         Some(StreamAction::Stop) => " · STOP QUEUED",
@@ -206,12 +193,13 @@ fn render_header(frame: &mut Frame, area: Rect, view: &AppView<'_>) {
                 view.device_status.to_ascii_uppercase()
             )),
         ]),
-        None if view.connection_status == "No devices" => Line::styled(
-            format!("No devices{pending_hint}"),
-            theme::text(theme::Tone::Warning),
-        ),
-        None if view.connection_status == "Select an online device" => Line::styled(
-            format!("Select device{pending_hint}"),
+        None if show_connection_summary => Line::styled(
+            match view.pending_stream_action {
+                Some(StreamAction::Start) => "START QUEUED",
+                Some(StreamAction::Stop) => "STOP QUEUED",
+                None if view.connection_status == "Select an online device" => "Select device",
+                None => "No devices",
+            },
             theme::text(theme::Tone::Warning),
         ),
         None => Line::styled(
@@ -253,12 +241,32 @@ fn render_header(frame: &mut Frame, area: Rect, view: &AppView<'_>) {
             Span::raw(format!("{}{stream_detail}", theme::DEVICE_FIELD_GAP)),
         ])
     };
-    if view.device_id.is_some() {
+    if show_connection_summary {
+        let (label, tone) = match view.connection_status {
+            "No devices" => ("NO DEVICES", theme::Tone::Warning),
+            "Refreshing devices" => ("REFRESHING", theme::Tone::Info),
+            "Select an online device" => ("SELECT DEVICE", theme::Tone::Warning),
+            "Devices ready" => ("READY", theme::Tone::Info),
+            _ => ("HDC ERROR", theme::Tone::Error),
+        };
+        frame.render_widget(
+            Paragraph::new(Span::styled(label, theme::strong_text(tone)))
+                .block(theme::panel(" CONNECTION ")),
+            stream,
+        );
+    } else if view.device_id.is_some() {
         frame.render_widget(
             Paragraph::new(stream_line).block(theme::panel(" STREAM ")),
             stream,
         );
     }
+}
+
+fn is_connection_error(status: &str) -> bool {
+    !matches!(
+        status,
+        "Devices ready" | "No devices" | "Refreshing devices" | "Select an online device"
+    )
 }
 
 fn render_query(frame: &mut Frame, area: Rect, view: &AppView<'_>) {
@@ -280,11 +288,7 @@ fn render_query(frame: &mut Frame, area: Rect, view: &AppView<'_>) {
                 view.input.text,
                 theme::Tone::Accent,
             ),
-            InputMode::Normal
-                if view.connection_status != "Devices ready"
-                    && view.connection_status != "No devices"
-                    && view.connection_status != "Refreshing devices" =>
-            {
+            InputMode::Normal if is_connection_error(view.connection_status) => {
                 (" CONNECTION ", view.connection_status, theme::Tone::Error)
             }
             InputMode::Normal if view.tab == LogTab::FaultLog => (

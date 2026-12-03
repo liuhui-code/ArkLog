@@ -31,6 +31,7 @@ pub(crate) const EMPTY_DEVICE_WIDTH: u16 = 50;
 pub(crate) const CONNECTED_DEVICE_WIDTH: u16 = 18;
 pub(crate) const LOG_TABS_WIDTH: u16 = 24;
 pub(crate) const CONNECTED_STREAM_STATUS_WIDTH: u16 = 29;
+pub(crate) const CONNECTION_STATUS_WIDTH: u16 = 16;
 pub(crate) const HIDDEN_STREAM_WIDTH: u16 = 0;
 pub(crate) const FAULT_LIST_PERCENT: u16 = 32;
 pub(crate) const DEVICE_LABEL_COLUMN_WIDTH: usize = 28;
