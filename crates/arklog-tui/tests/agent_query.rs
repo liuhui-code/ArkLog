@@ -18,10 +18,10 @@ fn queries_inclusive_rfc3339_bounds_with_offsets_and_millisecond_precision() {
         "end": "2026-11-01T10:00:01.002Z"
     }))
     .unwrap();
-    let page = store.query_snapshot().unwrap().query(&query).unwrap();
+    let result = store.query_snapshot().unwrap().query(&query).unwrap();
     assert_eq!(
-        page.records.iter().map(|r| r.index).collect::<Vec<_>>(),
-        [1, 2, 3]
+        result.records.iter().map(|r| r.index).collect::<Vec<_>>(),
+        [3, 2, 1]
     );
 }
 
@@ -50,19 +50,19 @@ fn queries_local_calendar_formats_and_date_only_at_midnight() {
         ])
         .unwrap();
     for (start, end, expected) in [
-        ("2026-11-03 10:20:30", "2026-11-03 10:20:30.123", vec![1, 2]),
-        ("2026/11/03 10:20:30", "2026/11/03 10:20:30.123", vec![1, 2]),
-        ("2026-11-03T10:20:30", "2026-11-03T10:20:30.123", vec![1, 2]),
-        ("2026-11-03 10:20", "2026/11/03 10:21", vec![1, 2, 3]),
+        ("2026-11-03 10:20:30", "2026-11-03 10:20:30.123", vec![2, 1]),
+        ("2026/11/03 10:20:30", "2026/11/03 10:20:30.123", vec![2, 1]),
+        ("2026-11-03T10:20:30", "2026-11-03T10:20:30.123", vec![2, 1]),
+        ("2026-11-03 10:20", "2026/11/03 10:21", vec![3, 2, 1]),
         ("2026-11-03", "2026/11/03", vec![0]),
     ] {
         let query: LogQuery = serde_json::from_value(serde_json::json!({
             "start": start, "end": end
         }))
         .unwrap();
-        let page = store.query_snapshot().unwrap().query(&query).unwrap();
+        let result = store.query_snapshot().unwrap().query(&query).unwrap();
         assert_eq!(
-            page.records.iter().map(|r| r.index).collect::<Vec<_>>(),
+            result.records.iter().map(|r| r.index).collect::<Vec<_>>(),
             expected,
             "{start} .. {end}"
         );
@@ -70,7 +70,7 @@ fn queries_local_calendar_formats_and_date_only_at_midnight() {
 }
 
 #[test]
-fn accepts_millisecond_strings_mixed_bounds_and_null_with_exact_epoch_comparisons() {
+fn accepts_mixed_bounds_with_exact_epoch_comparisons() {
     use serde_json::json;
     let mut store = SessionLogStore::new().unwrap();
     store
@@ -79,23 +79,22 @@ fn accepts_millisecond_strings_mixed_bounds_and_null_with_exact_epoch_comparison
     for (arguments, expected) in [
         (
             json!({"start":"-1", "end":"1970-01-01T00:00:00Z"}),
-            vec![0, 1],
+            vec![1, 0],
         ),
         (
             json!({"start":-1, "end":"1970-01-01T00:00:00Z"}),
-            vec![0, 1],
+            vec![1, 0],
         ),
         (
-            json!({"start":"1970-01-01T00:00:00.001Z", "end":null}),
+            json!({"start":"1970-01-01T00:00:00.001Z", "end":1}),
             vec![2],
         ),
-        (json!({"start":null, "end":" 1 "}), vec![0, 1, 2]),
-        (json!({"start":null, "end":null}), vec![0, 1, 2, 3]),
+        (json!({"start":-1, "end":" 1 "}), vec![2, 1, 0]),
     ] {
         let query: LogQuery = serde_json::from_value(arguments.clone()).unwrap();
-        let page = store.query_snapshot().unwrap().query(&query).unwrap();
+        let result = store.query_snapshot().unwrap().query(&query).unwrap();
         assert_eq!(
-            page.records.iter().map(|r| r.index).collect::<Vec<_>>(),
+            result.records.iter().map(|r| r.index).collect::<Vec<_>>(),
             expected,
             "{arguments}"
         );
@@ -106,6 +105,7 @@ fn accepts_millisecond_strings_mixed_bounds_and_null_with_exact_epoch_comparison
 fn rejects_invalid_time_values_and_inverted_mixed_format_ranges() {
     use serde_json::json;
     for value in [
+        json!(null),
         json!(1.5),
         json!(true),
         json!([]),
@@ -119,7 +119,7 @@ fn rejects_invalid_time_values_and_inverted_mixed_format_ranges() {
         json!("2026-11-03 10:00:00 garbage"),
     ] {
         for bound in ["start", "end"] {
-            let mut arguments = json!({});
+            let mut arguments = json!({"start":0,"end":0});
             arguments[bound] = value.clone();
             assert!(
                 serde_json::from_value::<LogQuery>(arguments.clone()).is_err(),
@@ -161,16 +161,20 @@ fn local_dst_gaps_and_overlaps_require_an_explicit_offset() {
     }
     for time in ["2026-03-08 02:30:00", "2026-11-01 01:30:00"] {
         let error =
-            serde_json::from_value::<LogQuery>(serde_json::json!({"start":time})).unwrap_err();
+            serde_json::from_value::<LogQuery>(serde_json::json!({"start":time,"end":i64::MAX}))
+                .unwrap_err();
         assert!(error.to_string().contains("explicit UTC offset"), "{error}");
     }
     for time in ["2026-03-08T02:30:00-05:00", "2026-11-01T01:30:00-04:00"] {
-        assert!(serde_json::from_value::<LogQuery>(serde_json::json!({"start":time})).is_ok());
+        assert!(serde_json::from_value::<LogQuery>(
+            serde_json::json!({"start":time,"end":i64::MAX})
+        )
+        .is_ok());
     }
 }
 
 #[test]
-fn queries_raw_session_by_inclusive_time_and_regex_without_changing_ui_filter() {
+fn queries_all_raw_logs_in_range_without_changing_ui_filter() {
     let mut store = SessionLogStore::new().unwrap();
     store
         .append_lines([
@@ -185,177 +189,69 @@ fn queries_raw_session_by_inclusive_time_and_regex_without_changing_ui_filter() 
     store.set_filter("unrelated").unwrap();
     let snapshot = store.query_snapshot().unwrap();
     let query = LogQuery {
-        start: Some(1_793_527_201_000),
-        end: Some(1_793_527_202_000),
-        regex: Some("error (first|last)$".into()),
-        ..LogQuery::default()
+        start: 1_793_527_201_000,
+        end: 1_793_527_202_000,
     };
-    let page = snapshot.query(&query).unwrap();
+    let result = snapshot.query(&query).unwrap();
     assert_eq!(
-        page.records.iter().map(|r| r.index).collect::<Vec<_>>(),
-        [1, 3]
+        result.records.iter().map(|r| r.index).collect::<Vec<_>>(),
+        [3, 2, 1]
     );
-    assert_eq!(page.records[0].text, "1793527201.000 1 2 E App ERROR first");
-    assert_eq!(page.raw_count, 6);
+    assert_eq!(
+        result.records[0].text,
+        "1793527202.000 1 2 E App error last"
+    );
+    assert_eq!(result.raw_count, 6);
     assert_eq!(store.visible_count(), 1);
 }
 
 #[test]
-fn pages_a_fixed_snapshot_and_rejects_cursors_from_a_cleared_session() {
+fn queries_a_fixed_snapshot_even_after_append_and_clear() {
     let mut store = SessionLogStore::new().unwrap();
-    store
-        .append_lines(["match first", "skip", "match second", "match third"])
-        .unwrap();
-    let first = store
-        .query_snapshot()
-        .unwrap()
-        .query(&LogQuery {
-            regex: Some("match".into()),
-            limit: 1,
-            ..LogQuery::default()
-        })
-        .unwrap();
-    assert_eq!(first.records.len(), 1);
-    assert_eq!(first.next_cursor, Some(1));
-    store.append_lines(["match later"]).unwrap();
-    let next_query = LogQuery {
-        regex: Some("match".into()),
-        limit: 10,
-        cursor: first.next_cursor.unwrap(),
-        session_id: Some(first.session_id.clone()),
-        until: Some(first.until),
-        ..LogQuery::default()
-    };
+    store.append_lines(["0.001 first", "0.002 second"]).unwrap();
     let frozen = store.query_snapshot().unwrap();
-    let next = store.query_snapshot().unwrap().query(&next_query).unwrap();
-    assert_eq!(
-        next.records.iter().map(|r| r.index).collect::<Vec<_>>(),
-        [2, 3]
-    );
-    assert_eq!(next.next_cursor, None);
+    let session_id = frozen.session_id();
+    let query = LogQuery { start: 1, end: 3 };
+
+    store.append_lines(["0.003 appended"]).unwrap();
+    let current = store.query_snapshot().unwrap().query(&query).unwrap();
+    assert_eq!(current.records.len(), 3);
+    assert_eq!(current.session_id, session_id);
+
     store.clear().unwrap();
-    assert!(store.query_snapshot().unwrap().query(&next_query).is_err());
-    // A request accepted before Clear can still finish reading the old files.
-    assert_eq!(frozen.query(&next_query).unwrap().records.len(), 2);
-}
+    let cleared = store.query_snapshot().unwrap().query(&query).unwrap();
+    assert_ne!(cleared.session_id, session_id);
+    assert!(cleared.records.is_empty());
 
-#[test]
-fn sparse_queries_yield_bounded_pages_and_keep_a_resumable_cursor() {
-    let mut store = SessionLogStore::new().unwrap();
-    store
-        .append_lines((0..40).map(|_| "x".repeat(300_000)))
-        .unwrap();
-    store.append_lines(["needle"]).unwrap();
-    let first = store
-        .query_snapshot()
-        .unwrap()
-        .query(&LogQuery {
-            regex: Some("needle".into()),
-            ..LogQuery::default()
-        })
-        .unwrap();
-    assert!(
-        first.records.is_empty(),
-        "large sparse scan should yield before reaching the tail"
+    let original = frozen.query(&query).unwrap();
+    assert_eq!(original.session_id, session_id);
+    assert_eq!(original.raw_count, 2);
+    assert_eq!(
+        original.records.iter().map(|r| r.index).collect::<Vec<_>>(),
+        [1, 0]
     );
-    let cursor = first.next_cursor.expect("resume scan");
-    assert!(cursor > 0 && cursor < 40);
-    let next = store
-        .query_snapshot()
-        .unwrap()
-        .query(&LogQuery {
-            regex: Some("needle".into()),
-            cursor,
-            session_id: Some(first.session_id),
-            until: Some(first.until),
-            ..LogQuery::default()
-        })
-        .unwrap();
-    assert_eq!(next.records[0].text, "needle");
 }
 
 #[test]
-fn rejects_invalid_query_parameters_without_changing_the_session() {
-    let mut store = SessionLogStore::new().unwrap();
-    store
-        .append_lines(["1793527200.000 1 2 I App data", "unparsed"])
-        .unwrap();
-    let queries = [
-        LogQuery {
-            start: Some(2),
-            end: Some(1),
-            ..LogQuery::default()
-        },
-        LogQuery {
-            regex: Some("(".into()),
-            ..LogQuery::default()
-        },
-        LogQuery {
-            regex: Some("a".repeat(4097)),
-            ..LogQuery::default()
-        },
-        LogQuery {
-            limit: 0,
-            ..LogQuery::default()
-        },
-        LogQuery {
-            limit: 1001,
-            ..LogQuery::default()
-        },
-        LogQuery {
-            cursor: 1,
-            ..LogQuery::default()
-        },
-        LogQuery {
-            until: Some(3),
-            ..LogQuery::default()
-        },
-    ];
-    for query in queries {
+fn range_queries_require_both_bounds_and_reject_extra_parameters() {
+    use serde_json::json;
+
+    for arguments in [
+        json!({}),
+        json!({"start":0}),
+        json!({"end":0}),
+        json!({"start":0,"end":0,"regex":"error"}),
+        json!({"start":0,"end":0,"limit":10}),
+    ] {
         assert!(
-            store.query_snapshot().unwrap().query(&query).is_err(),
-            "{query:?}"
+            serde_json::from_value::<LogQuery>(arguments.clone()).is_err(),
+            "{arguments}"
         );
     }
-    let page = store
-        .query_snapshot()
-        .unwrap()
-        .query(&LogQuery::default())
-        .unwrap();
-    assert_eq!(page.records.len(), 2);
-    assert_eq!(page.records[1].text, "unparsed");
 }
 
 #[test]
-fn response_budget_does_not_drop_the_first_record_of_the_next_page() {
-    let mut store = SessionLogStore::new().unwrap();
-    store
-        .append_lines(["a".repeat(200_000), "b".repeat(200_000)])
-        .unwrap();
-    let page = store
-        .query_snapshot()
-        .unwrap()
-        .query(&LogQuery::default())
-        .unwrap();
-    assert_eq!(page.records.len(), 1);
-    assert_eq!(page.next_cursor, Some(1));
-    let next = store
-        .query_snapshot()
-        .unwrap()
-        .query(&LogQuery {
-            cursor: 1,
-            session_id: Some(page.session_id),
-            until: Some(page.until),
-            ..LogQuery::default()
-        })
-        .unwrap();
-    assert_eq!(next.records.len(), 1);
-    assert_eq!(next.records[0].index, 1);
-    assert!(next.next_cursor.is_none());
-}
-
-#[test]
-fn boolean_query_needs_no_time_and_checks_beyond_the_first_scan_page() {
+fn boolean_query_needs_no_time_and_checks_the_entire_snapshot() {
     use arklog::LogExistsQuery;
     let mut store = SessionLogStore::new().unwrap();
     store
@@ -430,7 +326,7 @@ fn boolean_query_is_strictly_after_unix_milliseconds_and_does_not_return_log_tex
 }
 
 #[test]
-fn unix_millisecond_comparisons_are_exact_and_allow_a_single_optional_bound() {
+fn unix_millisecond_comparisons_include_both_range_boundaries() {
     let mut store = SessionLogStore::new().unwrap();
     store
         .append_lines([
@@ -440,34 +336,28 @@ fn unix_millisecond_comparisons_are_exact_and_allow_a_single_optional_bound() {
             "unparsed",
         ])
         .unwrap();
-    let page = store
+    let result = store
         .query_snapshot()
         .unwrap()
-        .query(&LogQuery {
-            end: Some(0),
-            ..LogQuery::default()
-        })
+        .query(&LogQuery { start: -1, end: 0 })
         .unwrap();
     assert_eq!(
-        page.records.iter().map(|r| r.index).collect::<Vec<_>>(),
-        [0, 1]
+        result.records.iter().map(|r| r.index).collect::<Vec<_>>(),
+        [1, 0]
     );
-    let page = store
+    let result = store
         .query_snapshot()
         .unwrap()
-        .query(&LogQuery {
-            start: Some(1),
-            ..LogQuery::default()
-        })
+        .query(&LogQuery { start: 1, end: 1 })
         .unwrap();
     assert_eq!(
-        page.records.iter().map(|r| r.index).collect::<Vec<_>>(),
+        result.records.iter().map(|r| r.index).collect::<Vec<_>>(),
         [2]
     );
 }
 
 #[test]
-fn boolean_match_is_not_limited_by_the_query_text_response_budget() {
+fn boolean_query_can_match_a_large_record() {
     use arklog::LogExistsQuery;
     let mut store = SessionLogStore::new().unwrap();
     store

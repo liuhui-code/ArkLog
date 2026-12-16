@@ -13,7 +13,7 @@ use crate::{ArkLogController, LogExistsQuery, LogQuery, LogSnapshot};
 
 type SnapshotReply = SyncSender<io::Result<(LogSnapshot, Option<String>)>>;
 
-/// Bounded local IPC for the stdio MCP adapter; one query runs at a time.
+/// Local IPC for the stdio MCP adapter, with one query at a time.
 pub struct McpRuntime {
     address: SocketAddr,
     requests: Receiver<SnapshotReply>,

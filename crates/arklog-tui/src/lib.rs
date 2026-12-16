@@ -22,7 +22,7 @@ mod ui;
 pub mod updater;
 
 pub use action_status::ActionStatus;
-pub use agent_query::{LogExistsQuery, LogQuery, LogQueryPage, LogRecord, LogSnapshot};
+pub use agent_query::{LogExistsQuery, LogQuery, LogQueryResult, LogRecord, LogSnapshot};
 pub use controller::ArkLogController;
 pub use decorations::{DecorationCache, DecorationViewport, LogDecorations, WindowDecorations};
 pub use execution_log::{ExecutionLog, RuntimeDiagnostics, EXECUTION_LOG_MAX_BYTES};

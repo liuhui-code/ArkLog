@@ -1,6 +1,5 @@
 use arklog::{
-    AppView, ArkLogState, DisplayWindow, InputMode, LogQuery, OverlayMode, StreamState,
-    TextInputView,
+    AppView, ArkLogState, DisplayWindow, InputMode, OverlayMode, StreamState, TextInputView,
 };
 use arklog_core::{spawn_log_reader, DeviceLogOutputBatch, LogBatchSink};
 use ratatui::{backend::TestBackend, Terminal};
@@ -320,33 +319,13 @@ fn live(case: Case) {
     worker.join().unwrap();
     assert_eq!(state.raw_count(), (count + history) as u64);
     assert_eq!(state.visible_count(), state.raw_count());
-    // Re-read the stored source stream: validates order, loss and duplication independently of trace counters.
-    let session_id = state.query_snapshot().unwrap().session_id();
-    let mut cursor = 0;
-    let mut expected = 0;
-    loop {
-        let page = state
-            .query_snapshot()
-            .unwrap()
-            .query(&LogQuery {
-                regex: Some("seq=".into()),
-                cursor,
-                limit: 1000,
-                session_id: Some(session_id.clone()),
-                ..LogQuery::default()
-            })
-            .unwrap();
-        for record in page.records {
-            assert_eq!(seq(&record.text), expected, "stored order/loss/duplicate");
-            expected += 1;
-        }
-        if let Some(next) = page.next_cursor {
-            cursor = next;
-        } else {
-            break;
-        }
+    // All records are visible, and the live records follow the seeded history.
+    state.follow_latest();
+    let records = state.visible_window(count).unwrap();
+    assert_eq!(records.len(), count);
+    for (expected, record) in records.iter().enumerate() {
+        assert_eq!(seq(record), expected, "stored order/loss/duplicate");
     }
-    assert_eq!(expected, count);
     let tr = trace.lock().unwrap();
     let ds: Vec<_> = tr.iter().filter(|x| x.displayed > 0.0).collect();
     let capture95 = pct(tr.iter().map(|x| x.captured - x.generated).collect(), 95);

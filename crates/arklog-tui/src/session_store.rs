@@ -22,6 +22,37 @@ pub struct QueryRebuildWork {
 
 pub(crate) struct SessionDirectory(pub(crate) PathBuf);
 
+pub(crate) struct RawIndexEntry {
+    pub offset: u64,
+    pub timestamp: Option<i64>,
+}
+
+impl RawIndexEntry {
+    pub const SIZE: u64 = 17;
+
+    fn write(&self, writer: &mut impl Write) -> io::Result<()> {
+        let mut entry = [0; Self::SIZE as usize];
+        entry[..8].copy_from_slice(&self.offset.to_le_bytes());
+        if let Some(timestamp) = self.timestamp {
+            entry[8..16].copy_from_slice(&timestamp.to_le_bytes());
+            entry[16] = 1;
+        }
+        writer.write_all(&entry)
+    }
+
+    pub fn read(reader: &mut impl Read) -> io::Result<Self> {
+        let offset = read_next_u64(reader)?;
+        let mut timestamp = [0; 8];
+        reader.read_exact(&mut timestamp)?;
+        let mut present = [0; 1];
+        reader.read_exact(&mut present)?;
+        Ok(Self {
+            offset,
+            timestamp: (present[0] == 1).then_some(i64::from_le_bytes(timestamp)),
+        })
+    }
+}
+
 impl Drop for SessionDirectory {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
@@ -243,7 +274,7 @@ impl SessionLogStore {
             )?;
             let data_offset = read_u64(
                 self.raw_index_reader.as_mut().expect("raw index reader"),
-                raw_index * 8,
+                raw_index * RawIndexEntry::SIZE,
             )?;
             lines.push(read_record(
                 self.data_reader.as_mut().expect("raw data reader"),
@@ -297,10 +328,11 @@ impl SessionLogStore {
         let data = self.data_writer.as_mut().expect("raw data writer");
         data.write_all(&(line.len() as u64).to_le_bytes())?;
         data.write_all(line.as_bytes())?;
-        append_u64(
-            self.raw_index_writer.as_mut().expect("raw index writer"),
-            data_offset,
-        )?;
+        RawIndexEntry {
+            offset: data_offset,
+            timestamp: crate::agent_query::log_time(line),
+        }
+        .write(self.raw_index_writer.as_mut().expect("raw index writer"))?;
         if self.query_rebuild.is_none() {
             self.index_line(self.raw_count, line)?;
         }
@@ -434,8 +466,9 @@ impl SessionLogStore {
         let mut next_data_offset = 0;
         for visible_index in 0..self.visible_count {
             let raw_index = read_next_u64(&mut visible_reader)?;
-            raw_index_reader.seek_relative(((raw_index - next_raw_index) * 8) as i64)?;
-            let data_offset = read_next_u64(&mut raw_index_reader)?;
+            raw_index_reader
+                .seek_relative(((raw_index - next_raw_index) * RawIndexEntry::SIZE) as i64)?;
+            let data_offset = RawIndexEntry::read(&mut raw_index_reader)?.offset;
             next_raw_index = raw_index + 1;
             data_reader.seek_relative((data_offset - next_data_offset) as i64)?;
             let line = read_next_record(&mut data_reader)?;
@@ -540,7 +573,7 @@ fn append_u64(file: &mut BufWriter<File>, value: u64) -> io::Result<()> {
     file.write_all(&value.to_le_bytes())
 }
 
-fn read_next_u64(reader: &mut impl Read) -> io::Result<u64> {
+pub(crate) fn read_next_u64(reader: &mut impl Read) -> io::Result<u64> {
     let mut bytes = [0; 8];
     reader.read_exact(&mut bytes)?;
     Ok(u64::from_le_bytes(bytes))
@@ -558,10 +591,16 @@ fn read_record(file: &mut File, offset: u64) -> io::Result<String> {
     read_next_record(file)
 }
 
-fn read_next_record(file: &mut impl Read) -> io::Result<String> {
-    let mut length = [0; 8];
-    file.read_exact(&mut length)?;
-    let mut bytes = vec![0; u64::from_le_bytes(length) as usize];
+pub(crate) fn read_next_record(file: &mut impl Read) -> io::Result<String> {
+    let length = read_next_u64(file)?;
+    read_record_body(file, length)
+}
+
+pub(crate) fn read_record_body(file: &mut impl Read, length: u64) -> io::Result<String> {
+    let length = usize::try_from(length).map_err(io::Error::other)?;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(length).map_err(io::Error::other)?;
+    bytes.resize(length, 0);
     file.read_exact(&mut bytes)?;
     String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }

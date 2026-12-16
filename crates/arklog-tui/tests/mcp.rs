@@ -37,11 +37,14 @@ fn stdio_negotiates_mcp_and_advertises_read_only_query_tools() {
         tools[2]["outputSchema"]["properties"]["exists"]["type"],
         "boolean"
     );
-    assert!(tools[1]["inputSchema"].get("required").is_none());
+    let query_schema = &tools[1]["inputSchema"];
+    assert_eq!(query_schema["required"], json!(["start", "end"]));
+    assert_eq!(query_schema["additionalProperties"], false);
+    assert_eq!(query_schema["properties"].as_object().unwrap().len(), 2);
     for bound in ["start", "end"] {
         assert_eq!(
             tools[1]["inputSchema"]["properties"][bound]["type"],
-            json!(["integer", "string", "null"])
+            json!(["integer", "string"])
         );
         let description = tools[1]["inputSchema"]["properties"][bound]["description"]
             .as_str()
@@ -52,11 +55,70 @@ fn stdio_negotiates_mcp_and_advertises_read_only_query_tools() {
     assert_eq!(tools[0]["name"], "arklog_session");
     assert_eq!(tools[1]["name"], "arklog_query_logs");
     assert_eq!(tools[1]["annotations"]["readOnlyHint"], true);
-    assert!(tools[1]["inputSchema"]["properties"].get("regex").is_some());
 }
 
 #[test]
-fn mcp_queries_the_running_controller_and_reports_invalid_regex_as_tool_error() {
+fn mcp_returns_the_entire_time_range_in_one_response() {
+    use arklog::{ArkLogController, McpRuntime};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    let mut controller = ArkLogController::new("unused-hdc", vec![]).unwrap();
+    controller
+        .state_mut()
+        .append_lines(["0.002 newest", "0.003 outside", "undated", "-0.001 too old"])
+        .unwrap();
+    let body = "x".repeat(4096);
+    controller
+        .state_mut()
+        .append_lines((0..1100).map(|index| format!("0.001 {index} {body}")))
+        .unwrap();
+    let oldest = format!("0.000 {}", "y".repeat(1024 * 1024));
+    controller.state_mut().append_lines([&oldest]).unwrap();
+    let runtime = McpRuntime::start(0).unwrap();
+    let port = runtime.local_addr().port();
+    let client = thread::spawn(move || {
+        let initialize = json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{
+            "protocolVersion":"2025-11-25","capabilities":{},
+            "clientInfo":{"name":"test","version":"1"}}});
+        let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+            "name":"arklog_query_logs","arguments":{"start":0,"end":2}}});
+        let mut output = Vec::new();
+        serve_mcp(
+            Cursor::new(format!("{initialize}\n{request}\n")),
+            &mut output,
+            port,
+        )
+        .unwrap();
+        let response = std::str::from_utf8(&output)
+            .unwrap()
+            .lines()
+            .nth(1)
+            .unwrap();
+        serde_json::from_str::<Value>(response).unwrap()
+    });
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !client.is_finished() {
+        assert!(Instant::now() < deadline, "MCP request blocked");
+        runtime.pump(&mut controller);
+        thread::sleep(Duration::from_millis(1));
+    }
+    let response = client.join().unwrap();
+    assert_eq!(response["result"]["isError"], false, "{response}");
+    let result = &response["result"]["structuredContent"];
+    let records = result["records"].as_array().unwrap();
+    assert_eq!(records.len(), 1102);
+    assert!(result.get("next_cursor").is_none());
+    assert!(result.get("until").is_none());
+    assert!(records
+        .iter()
+        .map(|record| record["index"].as_u64().unwrap())
+        .eq(std::iter::once(0).chain(4..1105)));
+    assert_eq!(records.last().unwrap()["text"], oldest);
+}
+
+#[test]
+fn mcp_queries_the_running_controller_and_reports_invalid_arguments() {
     use arklog::{ArkLogController, McpRuntime};
     use std::thread;
     use std::time::{Duration, Instant};
@@ -77,20 +139,22 @@ fn mcp_queries_the_running_controller_and_reports_invalid_regex_as_tool_error() 
             json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"arklog_session","arguments":{}}}),
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"arklog_query_logs","arguments":{
-                "start":1793527201000_i64,"regex":"error"}}}),
-            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"arklog_query_logs","arguments":{"regex":"("}}}),
+                "start":1793527201000_i64,"end":1793527202000_i64}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"arklog_has_logs","arguments":{"regex":"("}}}),
             json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"arklog_has_logs","arguments":{"after":1793527200000_i64,"regex":"error"}}}),
             json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"arklog_has_logs","arguments":{"after":1793527201000_i64,"regex":"error"}}}),
             json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"arklog_has_logs","arguments":{"regex":"error"}}}),
             json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"arklog_has_logs","arguments":{}}}),
-            json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"arklog_query_logs","arguments":{"regex":"error"}}}),
-            json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"arklog_query_logs","arguments":{"start":"11-01 10:00:00.000"}}}),
+            json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"arklog_query_logs","arguments":{"start":1793527202000_i64,"end":1793527203000_i64}}}),
+            json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"arklog_query_logs","arguments":{"start":1793527201000_i64}}}),
             json!({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"arklog_query_logs","arguments":{
-                "start":"2026-11-01T18:00:01+08:00","end":"2026-11-01T10:00:01Z","regex":"error"}}}),
+                "start":"2026-11-01T18:00:01+08:00","end":"2026-11-01T10:00:01Z"}}}),
             json!({"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"arklog_query_logs","arguments":{
-                "start":"2026-02-30 10:00:00"}}}),
+                "start":"2026-02-30 10:00:00","end":1793527201000_i64}}}),
             json!({"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"arklog_query_logs","arguments":{
                 "start":"2026-11-01T10:00:01.001Z","end":1793527201000_i64}}}),
+            json!({"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"arklog_query_logs","arguments":{
+                "start":0,"end":1793527201000_i64,"cursor":0}}}),
         ];
         let input = messages
             .iter()
@@ -131,12 +195,10 @@ fn mcp_queries_the_running_controller_and_reports_invalid_regex_as_tool_error() 
         );
     }
     assert_eq!(responses[7]["result"]["isError"], true);
+    assert_eq!(responses[8]["result"]["isError"], false);
     assert_eq!(
-        responses[8]["result"]["structuredContent"]["records"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
+        responses[8]["result"]["structuredContent"]["records"],
+        json!([])
     );
     assert_eq!(responses[9]["result"]["isError"], true);
     assert_eq!(
@@ -148,8 +210,8 @@ fn mcp_queries_the_running_controller_and_reports_invalid_regex_as_tool_error() 
         responses[10]["result"]["structuredContent"]["records"],
         json!([{"index":1,"text":"1793527201.000 1 2 E App ERROR match"}])
     );
-    for index in [11, 12] {
-        assert_eq!(responses[index]["result"]["isError"], true);
+    for response in &responses[11..] {
+        assert_eq!(response["result"]["isError"], true);
     }
     assert_eq!(controller.state().visible_count(), 0);
     drop(runtime);
