@@ -13,10 +13,16 @@ use crate::{ArkLogController, LogExistsQuery, LogQuery, LogSnapshot};
 
 type SnapshotReply = SyncSender<io::Result<(LogSnapshot, Option<String>)>>;
 
+struct SnapshotRequest {
+    device_id: Option<String>,
+    current_stream_only: bool,
+    reply: SnapshotReply,
+}
+
 /// Local IPC for the stdio MCP adapter, with one query at a time.
 pub struct McpRuntime {
     address: SocketAddr,
-    requests: Receiver<SnapshotReply>,
+    requests: Receiver<SnapshotRequest>,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
@@ -26,7 +32,7 @@ impl McpRuntime {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
         let address = listener.local_addr()?;
         listener.set_nonblocking(true)?;
-        let (sender, requests) = mpsc::sync_channel::<SnapshotReply>(1);
+        let (sender, requests) = mpsc::sync_channel::<SnapshotRequest>(1);
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stop);
         let worker = thread::spawn(move || {
@@ -41,50 +47,7 @@ impl McpRuntime {
                 };
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                 let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-                let result = (|| {
-                    // Accepted sockets can inherit the listener's nonblocking mode.
-                    // Read complete frames with the configured timeout instead.
-                    stream.set_nonblocking(false)?;
-                    let request =
-                        read_message(&mut BufReader::new(&mut stream), MAX_REQUEST_BYTES)?
-                            .ok_or_else(|| io::Error::other("empty request"))?;
-                    let name = request["name"].as_str().unwrap_or("");
-                    let arguments = request.get("arguments").cloned().unwrap_or(json!({}));
-                    let exists_query = if name == "arklog_has_logs" {
-                        Some(serde_json::from_value::<LogExistsQuery>(arguments.clone())?)
-                    } else {
-                        None
-                    };
-                    let query = match name {
-                        "arklog_session" if arguments == json!({}) => None,
-                        "arklog_has_logs" => None,
-                        "arklog_query_logs" => Some(serde_json::from_value::<LogQuery>(arguments)?),
-                        _ => return Err(io::Error::other("unknown tool or invalid arguments")),
-                    };
-                    let (reply, receiver) = mpsc::sync_channel(1);
-                    sender.try_send(reply).map_err(io::Error::other)?;
-                    let (snapshot, device_id) = receiver
-                        .recv_timeout(Duration::from_secs(2))
-                        .map_err(io::Error::other)??;
-                    if let Some(query) = exists_query {
-                        return Ok(json!({"exists":snapshot.has_logs(&query)?}));
-                    }
-                    let value = match query {
-                        Some(query) => {
-                            let mut value = serde_json::to_value(snapshot.query(&query)?)?;
-                            value["device_id"] = json!(device_id);
-                            value
-                        }
-                        None => json!({"session_id":snapshot.session_id(),
-                            "raw_count":snapshot.raw_count(),"device_id":device_id}),
-                    };
-                    Ok::<Value, io::Error>(value)
-                })();
-                let response = match result {
-                    Ok(value) => tool_result(value, false),
-                    Err(error) => tool_result(json!({"error":error.to_string()}), true),
-                };
-                let _ = write_message(&mut stream, &response);
+                let _ = serve_query_connection(&mut stream, &sender);
             }
         });
         Ok(Self {
@@ -101,15 +64,109 @@ impl McpRuntime {
 
     /// Called from the UI loop: only flush/open files here, never scan history.
     pub fn pump(&self, controller: &mut ArkLogController) {
-        if let Ok(reply) = self.requests.try_recv() {
-            let device = controller.selected_device().map(|device| device.id.clone());
+        if let Ok(request) = self.requests.try_recv() {
             let snapshot = controller
-                .state_mut()
-                .query_snapshot()
-                .map(|snapshot| (snapshot, device));
-            let _ = reply.try_send(snapshot);
+                .query_snapshot(request.device_id.as_deref(), request.current_stream_only);
+            let _ = request.reply.try_send(snapshot);
         }
     }
+}
+
+fn serve_query_connection(
+    stream: &mut std::net::TcpStream,
+    sender: &SyncSender<SnapshotRequest>,
+) -> io::Result<()> {
+    // Accepted sockets can inherit the listener's nonblocking mode.
+    stream.set_nonblocking(false)?;
+    let request = read_message(&mut BufReader::new(&mut *stream), MAX_REQUEST_BYTES)?
+        .ok_or_else(|| io::Error::other("empty request"))?;
+    let name = request["name"].as_str().unwrap_or("");
+    let cli = name == "cli_query";
+    let result = run_query(stream, sender, name, request.get("arguments").cloned());
+    match result {
+        Ok(value) => write_message(stream, &value),
+        Err(error) if cli => write_message(stream, &json!({"error":error.to_string()})),
+        Err(error) => write_message(
+            stream,
+            &tool_result(json!({"error":error.to_string()}), true),
+        ),
+    }
+}
+
+fn run_query(
+    stream: &mut std::net::TcpStream,
+    sender: &SyncSender<SnapshotRequest>,
+    name: &str,
+    arguments: Option<Value>,
+) -> io::Result<Value> {
+    let arguments = arguments.unwrap_or_else(|| json!({}));
+    let mut arguments = arguments
+        .as_object()
+        .cloned()
+        .ok_or_else(|| io::Error::other("Expected an arguments object"))?;
+    let device_id = arguments
+        .remove("device_id")
+        .map(serde_json::from_value::<String>)
+        .transpose()?;
+    if device_id.as_ref().is_some_and(|id| id.trim().is_empty()) {
+        return Err(io::Error::other("device_id must be an HDC device ID"));
+    }
+    let cli = name == "cli_query";
+    if cli && device_id.is_none() {
+        return Err(io::Error::other("device_id is required"));
+    }
+    let query = match name {
+        "arklog_session" if arguments.is_empty() => None,
+        "arklog_has_logs" => None,
+        "arklog_query_logs" | "cli_query" => Some(serde_json::from_value::<LogQuery>(
+            Value::Object(arguments.clone()),
+        )?),
+        _ => return Err(io::Error::other("unknown tool or invalid arguments")),
+    };
+    let exists_query = if name == "arklog_has_logs" {
+        Some(serde_json::from_value::<LogExistsQuery>(Value::Object(
+            arguments,
+        ))?)
+    } else {
+        None
+    };
+    let (reply, receiver) = mpsc::sync_channel(1);
+    sender
+        .try_send(SnapshotRequest {
+            device_id,
+            current_stream_only: !cli,
+            reply,
+        })
+        .map_err(io::Error::other)?;
+    let (snapshot, device_id) = receiver
+        .recv_timeout(Duration::from_secs(2))
+        .map_err(io::Error::other)??;
+
+    if let Some(query) = exists_query {
+        return Ok(tool_result(
+            json!({"exists":snapshot.has_logs(&query)?}),
+            false,
+        ));
+    }
+    let value = match query {
+        Some(query) if cli => {
+            snapshot.query_in_capture_order(&query, |record| {
+                write_message(stream, &json!({"record":{
+                    "device_id":device_id, "index":record.index,
+                    "timestamp_ms":crate::agent_query::log_time(&record.text), "text":record.text
+                }}))
+            })?;
+            return Ok(json!({"done":true}));
+        }
+        Some(query) => {
+            let mut value = serde_json::to_value(snapshot.query(&query)?)?;
+            value["device_id"] = json!(device_id);
+            value
+        }
+        None => json!({"session_id":snapshot.session_id(),
+            "raw_count":snapshot.raw_count(),"device_id":device_id}),
+    };
+    Ok(tool_result(value, false))
 }
 
 impl Drop for McpRuntime {

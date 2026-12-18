@@ -1,17 +1,21 @@
 # Agent HiLog query / MCP
 
-Status: Implemented.
+**Implemented**
 
-The production TUI remains the collector. `ARKLOG_MCP_PORT` opts into a
-loopback-only, newline-JSON IPC listener. `arklog --mcp` exposes the
-standard MCP stdio transport and forwards tool calls to that running process.
-Initialization, ping and tool discovery work without HDC or a running TUI;
-queries against an absent runtime return `isError: true`. No mutation tools,
-second collector, persistent log database or HTTP transport are added.
+Both the TUI and `arklog logs` can collect HiLog. `ARKLOG_MCP_PORT` enables
+the loopback-only, newline-delimited JSON listener on the collector.
+`arklog --mcp` serves the MCP stdio transport and forwards read-only queries
+to that collector. Initialization, ping and tool discovery work independently
+of the collector. Queries against an absent runtime return `isError: true`.
 
 ## Tools and query contract
 
-- `arklog_session`: session ID, selected device ID (nullable), raw record count.
+- Every tool accepts the exact HDC `device_id`. A collector with one known
+  device uses it when the request omits the ID. With multiple known devices,
+  the request must specify an ID. The collector retains previously discovered
+  devices when they go offline. Tool selection is independent of the TUI panel.
+- `arklog_session` returns the session ID, device ID (nullable when no device
+  is known), and raw record count.
 - `arklog_query_logs` requires inclusive `start` and `end` as signed Unix
   millisecond integers or strings. Accepted strings (trimmed) are integer Unix milliseconds,
   RFC 3339 with `Z`/offset, `YYYY-MM-DD HH:mm[:ss[.fraction]]`,
@@ -42,9 +46,10 @@ second collector, persistent log database or HTTP transport are added.
   Results include `session_id`, `device_id`, `raw_count`, and `records`, each with
   its capture ordinal `index` and raw `text`. A range with no matches returns an
   empty `records` array.
-- Clear/device changes/stream restarts (including reconnects) replace the
-  session. Already opened snapshots can finish;
-  new requests cannot query the old session. Exit closes the IPC listener.
+- Clearing HiLog replaces all device query sessions. A stream restart,
+  including reconnect, replaces the corresponding device's MCP session.
+  Already opened snapshots can finish, and later requests use the new session.
+  Collector exit closes the IPC listener.
 - Existence queries cap source regexes at 4096 bytes, compiled regex/DFA caches
   at 1 MiB each, and individual input records at 1 MiB.
 - The range query reads the on-disk timestamp index in capture order and reads
@@ -53,7 +58,7 @@ second collector, persistent log database or HTTP transport are added.
 
 ## Runtime boundary
 
-The UI loop handles only a capacity-one snapshot request/reply channel. A
+The collector loop handles only a capacity-one snapshot request/reply channel. A
 snapshot flushes the store and opens independent read handles at a fixed raw
 count. Scanning never holds a UI/state mutex or mutates visible/find indexes.
 The store and snapshots share a directory lifetime guard, so Clear cannot delete
@@ -62,6 +67,14 @@ a time, with socket and snapshot-reply timeouts and shutdown on runtime drop.
 Requests are capped at 16 KiB. The range query reads its entire JSON result from
 one connection, while session and existence replies use an 8 MiB frame cap.
 Local processes can read logs when the loopback listener is enabled.
+
+The same listener serves `arklog query --device <ID> --start <TIME> --end <TIME>`.
+The CLI uses the same inclusive timestamp bounds and opens a device snapshot in
+the current local workspace. This includes records from before that device last
+reconnected if they remain in the workspace. The CLI streams JSONL in capture
+order, with `device_id`, the device-local `index`, `timestamp_ms` and raw `text`.
+The CLI client defaults to port `38765` and uses `ARKLOG_MCP_PORT` to select
+another collector port. [Multi-device capture](multi-device-capture.md#cli)
 
 MCP requests use JSON-RPC 2.0, newline-delimited stdio; stdout contains only MCP
 messages. `initialize` negotiates a supported protocol version and advertises

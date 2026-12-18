@@ -1,6 +1,7 @@
 mod action_status;
 mod agent_query;
 mod background_job;
+mod capture;
 mod controller;
 mod decorations;
 mod execution_log;
@@ -22,7 +23,10 @@ mod ui;
 pub mod updater;
 
 pub use action_status::ActionStatus;
-pub use agent_query::{LogExistsQuery, LogQuery, LogQueryResult, LogRecord, LogSnapshot};
+pub use agent_query::{
+    log_time as log_timestamp_ms, LogExistsQuery, LogQuery, LogQueryResult, LogRecord, LogSnapshot,
+};
+pub use capture::CaptureGroup;
 pub use controller::ArkLogController;
 pub use decorations::{DecorationCache, DecorationViewport, LogDecorations, WindowDecorations};
 pub use execution_log::{ExecutionLog, RuntimeDiagnostics, EXECUTION_LOG_MAX_BYTES};
@@ -34,7 +38,7 @@ pub use live_schedule::{
     LiveSchedule, DECORATION_BUDGET, LIVE_BATCH_LIMIT, LIVE_WORK_BUDGET, QUERY_SCAN_BUDGET,
     QUERY_SCAN_RECORDS,
 };
-pub use mcp::{serve_mcp, DEFAULT_MCP_PORT};
+pub use mcp::{query_device, serve_mcp, DEFAULT_MCP_PORT};
 pub use mcp_runtime::McpRuntime;
 pub use memory::{run_memory_probe, MemoryProbe, MEMORY_BUDGET_BYTES};
 pub use query_history::QueryHistory;
@@ -43,6 +47,7 @@ pub use session_store::{QueryRebuildWork, SessionLogStore};
 pub use state::{ArkLogState, DisplayWindow, LogSelection, LogTab};
 pub use text_input::{Clipboard, TextInput, TextInputView};
 pub use ui::{
-    app_layout, render_app, render_app_with_decorations, AppLayoutGeometry, AppView, InputMode,
+    app_layout, app_layout_with_sources, render_app, render_app_with_decorations,
+    render_app_with_device_panels, AppLayoutGeometry, AppView, DevicePanelView, InputMode,
     OverlayMode,
 };

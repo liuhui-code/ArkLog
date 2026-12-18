@@ -7,6 +7,8 @@ use arklog::{
     EXECUTION_LOG_MAX_BYTES, MEMORY_BUDGET_BYTES,
 };
 mod app;
+mod cli_args;
+mod cli_capture;
 use app::TerminalApp;
 
 mod mouse_capture;
@@ -20,6 +22,20 @@ const WINDOWS_TERMINAL_CHILD_ARG: &str = "--windows-terminal-child";
 const WINDOWS_TERMINAL_ARG: &str = "--windows-terminal";
 
 fn main() -> io::Result<()> {
+    let arguments: Vec<_> = env::args().skip(1).collect();
+    match cli_args::parse(&arguments) {
+        Ok(Some(cli_args::Command::Help(help))) => {
+            println!("{help}");
+            return Ok(());
+        }
+        Ok(Some(command)) => return run_cli(command),
+        Ok(None) => {}
+        Err(message) => {
+            eprintln!("{message}");
+            std::process::exit(2);
+        }
+    }
+
     if env::args().skip(1).eq(["update", "--help"]) {
         println!(
             "Usage: arklog update\nCheck for a new release and update this executable in place."
@@ -60,9 +76,7 @@ fn main() -> io::Result<()> {
         return Ok(());
     }
     let mcp_runtime = configured_mcp_port()?.map(McpRuntime::start).transpose()?;
-    let executable = env::var("ARKLOG_HDC_PATH")
-        .or_else(|_| env::var("ARKLOG_HDC"))
-        .unwrap_or_else(|_| "hdc".to_string());
+    let executable = hdc_executable();
     let execution_log_path = env::var_os("ARKLOG_EXECUTION_LOG")
         .map(PathBuf::from)
         .unwrap_or_else(|| env::temp_dir().join("arklog-execution.log"));
@@ -192,4 +206,40 @@ fn run_memory_budget_probe() -> io::Result<()> {
         )));
     }
     Ok(())
+}
+
+fn run_cli(command: cli_args::Command) -> io::Result<()> {
+    use cli_args::Command;
+    match command {
+        Command::Devices { json } => {
+            let devices = arklog_core::HdcClient::new(hdc_executable())
+                .list_devices()
+                .map_err(io::Error::other)?;
+            if json {
+                use io::Write;
+                let mut output = io::stdout().lock();
+                serde_json::to_writer(&mut output, &devices)?;
+                writeln!(output)?;
+            } else {
+                for device in devices {
+                    println!("{}\t{}\t{}", device.id, device.status, device.label);
+                }
+            }
+            Ok(())
+        }
+        Command::Logs { jsonl } => {
+            cli_capture::run(hdc_executable(), configured_mcp_port()?, jsonl)
+        }
+        Command::Query { device, start, end } => {
+            let port = configured_mcp_port()?.unwrap_or(DEFAULT_MCP_PORT);
+            arklog::query_device(port, &device, &start, &end, io::stdout().lock())
+        }
+        Command::Help(_) => unreachable!("Help is handled before command execution"),
+    }
+}
+
+fn hdc_executable() -> String {
+    env::var("ARKLOG_HDC_PATH")
+        .or_else(|_| env::var("ARKLOG_HDC"))
+        .unwrap_or_else(|_| "hdc".to_string())
 }

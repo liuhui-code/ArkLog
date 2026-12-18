@@ -37,6 +37,10 @@ pub(crate) const FAULT_LIST_PERCENT: u16 = 32;
 pub(crate) const DEVICE_LABEL_COLUMN_WIDTH: usize = 28;
 pub(crate) const DEVICE_STATUS_COLUMN_WIDTH: usize = 13;
 pub(crate) const DEVICE_FIELD_GAP: &str = "  ";
+pub(crate) const LOG_SOURCE_SEPARATOR: &str = "│ ";
+pub(crate) const LOG_SOURCE_SEPARATOR_WIDTH: u16 = 2;
+const NARROW_LOG_SOURCE_WIDTH: u16 = 12;
+const WIDE_LOG_SOURCE_WIDTH: u16 = 24;
 pub(crate) const SELECTED_ROW_MARKER: &str = "▶ ";
 pub(crate) const UNSELECTED_ROW_MARKER: &str = "  ";
 pub(crate) const MIN_TERMINAL_MESSAGE: &str = "ArkLog needs at least 72 x 16 terminal cells";
@@ -154,6 +158,18 @@ pub(crate) fn panel_content_width(width: u16) -> usize {
 
 pub(crate) fn panel_content_area(area: Rect) -> Rect {
     panel("").inner(area)
+}
+
+pub(crate) fn log_source_column_width(terminal_width: u16) -> u16 {
+    if terminal_width < NARROW_CONTROLS_BREAKPOINT {
+        NARROW_LOG_SOURCE_WIDTH
+    } else {
+        WIDE_LOG_SOURCE_WIDTH
+    }
+}
+
+pub(crate) fn log_source(current_match_line: bool) -> Style {
+    text(Tone::Muted).patch(selected_row(current_match_line))
 }
 
 pub(crate) fn input_cursor_limit(width: usize) -> usize {

@@ -166,7 +166,7 @@ fn refresh_falls_back_to_an_online_device_when_the_previous_device_disappears() 
 }
 
 #[test]
-fn refresh_keeps_the_current_target_when_it_is_still_online() {
+fn refresh_keeps_the_selected_panel() {
     let devices = vec![DeviceLogDevice {
         id: "USB-OLD".to_string(),
         label: "USB-OLD".to_string(),
@@ -177,13 +177,14 @@ fn refresh_keeps_the_current_target_when_it_is_still_online() {
         ArkLogController::new(multiple_devices_fixture_path().to_string_lossy(), devices)
             .expect("controller");
 
+    controller.cycle_panel().expect("show the original device");
     controller.refresh_devices().expect("refresh devices");
 
     assert_eq!(controller.selected_device().expect("device").id, "USB-OLD");
 }
 
 #[test]
-fn refresh_does_not_guess_when_multiple_online_devices_replace_the_target() {
+fn refresh_keeps_the_all_panel_ready_when_new_devices_appear() {
     let devices = vec![DeviceLogDevice {
         id: "USB-MISSING".to_string(),
         label: "USB-MISSING".to_string(),
@@ -197,10 +198,7 @@ fn refresh_does_not_guess_when_multiple_online_devices_replace_the_target() {
     controller.refresh_devices().expect("refresh devices");
 
     assert!(controller.selected_device().is_none());
-    assert_eq!(
-        controller.connection_state(),
-        &ConnectionState::SelectionRequired
-    );
+    assert_eq!(controller.connection_state(), &ConnectionState::Ready);
 }
 
 #[test]
@@ -240,7 +238,7 @@ fn stops_the_stale_stream_when_refresh_confirms_the_device_disconnected() {
     controller.refresh_devices().expect("refresh devices");
 
     assert!(!controller.is_streaming());
-    assert!(controller.devices().is_empty());
+    assert_eq!(controller.devices()[0].status, "offline");
     assert_eq!(controller.connection_state(), &ConnectionState::NoDevices);
 }
 
@@ -440,7 +438,7 @@ fn background_stop_drains_a_full_bounded_batch_channel_until_reap_completes() {
 }
 
 #[test]
-fn device_switch_discards_the_old_streams_late_partial_batch() {
+fn confirmed_disconnect_preserves_the_old_devices_valid_final_batch() {
     let devices = vec![DeviceLogDevice {
         id: "USB-A".to_string(),
         label: "USB-A".to_string(),
@@ -463,7 +461,7 @@ fn device_switch_discards_the_old_streams_late_partial_batch() {
         .expect("discover replacement device");
     while (controller.connection_state() == &ConnectionState::Refreshing
         || controller.stream_state() == &arklog::StreamState::Stopping
-        || controller.state().raw_count() == 0)
+        || controller.state().raw_count() < 52)
         && Instant::now() < deadline
     {
         controller
@@ -485,7 +483,7 @@ fn device_switch_discards_the_old_streams_late_partial_batch() {
         .expect("new device output")
         .iter()
         .any(|line| line == "new-device"));
-    assert!(!controller
+    assert!(controller
         .state_mut()
         .visible_window(100)
         .expect("visible output")
@@ -643,11 +641,8 @@ fn stop_then_start_recovers_after_discovery_leaves_an_inherited_pipe_open() {
 fn online_device_can_restart_when_exited_hdc_leaves_stdout_open() {
     use std::os::unix::fs::PermissionsExt;
 
-    let directory = std::env::temp_dir().join(format!("arklog-orphan-hdc-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).expect("fixture directory");
-    let executable = directory.join("hdc.sh");
-    let marker = directory.join("hdc.sh.started");
-    let _ = std::fs::remove_file(&marker);
+    let directory = tempfile::tempdir().expect("fixture directory");
+    let executable = directory.path().join("hdc.sh");
     std::fs::write(
         &executable,
         r#"#!/bin/sh
@@ -655,6 +650,7 @@ if [ "$1 $2 $3" = "list targets -v" ]; then
   printf 'USB-ORPHAN\tConnected\n'
   exit 0
 fi
+if [ "$3" != hilog ]; then exit 0; fi
 if [ ! -f "$0.started" ]; then
   : > "$0.started"
   printf 'before-disconnect\n'
@@ -707,7 +703,7 @@ exec sleep 30
         if controller
             .active_stream_id()
             .is_some_and(|id| id != first_stream)
-            && controller.state().raw_count() > 0
+            && controller.state().raw_count() >= 2
         {
             break;
         }
@@ -737,7 +733,6 @@ exec sleep 30
         controller.pump_background_tasks().expect("finish cleanup");
         std::thread::sleep(Duration::from_millis(5));
     }
-    std::fs::remove_dir_all(directory).expect("cleanup fixture");
     assert!(
         recovered,
         "online device remained blocked by the old stream reap"
@@ -840,7 +835,7 @@ fn late_old_reap_result_cannot_clear_the_replacement_stream() {
         .expect("discover replacement while old stream reaps");
     while (controller.active_stream_id().is_none()
         || controller.active_stream_id() == Some(retiring_stream.as_str())
-        || controller.state().raw_count() == 0)
+        || controller.state().raw_count() < 1_001)
         && Instant::now() < deadline
     {
         controller
@@ -860,7 +855,7 @@ fn late_old_reap_result_cannot_clear_the_replacement_stream() {
     assert_eq!(controller.stream_state(), &arklog::StreamState::Streaming);
     assert!(controller
         .state_mut()
-        .visible_window(10)
+        .visible_window(1_001)
         .expect("replacement output")
         .iter()
         .any(|line| line == "new-device"));

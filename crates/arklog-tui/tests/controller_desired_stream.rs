@@ -57,7 +57,7 @@ fn consecutive_start_failures_are_not_retried_in_a_hot_loop() {
 }
 
 #[test]
-fn initial_multiple_online_devices_require_an_explicit_selection() {
+fn initial_multiple_online_devices_are_ready_in_the_all_panel() {
     let devices = ["USB-A", "USB-B"]
         .into_iter()
         .map(|id| DeviceLogDevice {
@@ -70,9 +70,6 @@ fn initial_multiple_online_devices_require_an_explicit_selection() {
 
     let controller = ArkLogController::new("hdc", devices).expect("controller");
 
-    assert_eq!(
-        controller.connection_state(),
-        &ConnectionState::SelectionRequired
-    );
+    assert_eq!(controller.connection_state(), &ConnectionState::Ready);
     assert!(controller.selected_device().is_none());
 }

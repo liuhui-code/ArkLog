@@ -255,3 +255,22 @@ fn slow_fixture_path() -> PathBuf {
 fn oversized_fixture_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/oversized-hdc.sh")
 }
+
+#[test]
+fn failed_discovery_with_partial_stdout_cannot_confirm_missing_devices() {
+    struct PartialDiscovery;
+    impl CommandRunner for PartialDiscovery {
+        fn output(&self, _: &str, _: &[String]) -> Result<CommandOutput, String> {
+            Ok(CommandOutput {
+                success: false,
+                stdout: b"USB-A USB Connected\n".to_vec(),
+                stderr: b"discovery interrupted\n".to_vec(),
+            })
+        }
+    }
+
+    let error = HdcClient::with_runner("hdc", PartialDiscovery)
+        .list_devices()
+        .expect_err("a partial list cannot confirm that another device disconnected");
+    assert!(error.contains("discovery interrupted"), "{error}");
+}

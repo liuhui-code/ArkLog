@@ -1,4 +1,48 @@
-use arklog::{LogQuery, SessionLogStore};
+use arklog::{LogExistsQuery, LogQuery, SessionLogStore};
+
+#[test]
+fn device_snapshots_isolate_records_and_capture_reconnect_boundaries() {
+    let mut store = SessionLogStore::new().unwrap();
+    store.append_device_lines("A", ["6.001 old A"]).unwrap();
+    store.append_device_lines("B", ["4.000 only B"]).unwrap();
+    store.append_device_lines("A", ["5.999 new A"]).unwrap();
+    assert_eq!(store.device_ids(), ["A", "B"]);
+    assert_eq!(store.device_raw_count("A"), 2);
+    assert!(store.has_device("B"));
+
+    let query = LogQuery {
+        start: 0,
+        end: 7_000,
+    };
+    let a = store.query_device_snapshot("A").unwrap();
+    let b = store.query_device_snapshot("B").unwrap();
+    let current = store
+        .query_device_snapshot_from("A", 1, "reconnected".to_owned())
+        .unwrap();
+    assert_eq!(a.raw_count(), 2);
+    assert_eq!(b.raw_count(), 1);
+    assert_eq!(current.session_id(), "reconnected");
+    assert_eq!(current.raw_count(), 1);
+
+    store.clear().unwrap();
+    assert_eq!(store.query_device_snapshot("A").unwrap().raw_count(), 0);
+    assert!(!b
+        .has_logs(&LogExistsQuery {
+            regex: "old A".into(),
+            after: None
+        })
+        .unwrap());
+    let mut streamed = Vec::new();
+    a.query_in_capture_order(&query, |record| {
+        streamed.push(record.text);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(streamed, ["6.001 old A", "5.999 new A"]);
+    let scoped = current.query(&query).unwrap();
+    assert_eq!(scoped.records[0].index, 0);
+    assert_eq!(scoped.records[0].text, "5.999 new A");
+}
 
 #[test]
 fn queries_inclusive_rfc3339_bounds_with_offsets_and_millisecond_precision() {

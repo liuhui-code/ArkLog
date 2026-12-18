@@ -81,6 +81,77 @@ fn selecting_log_text_with_shift_arrows_pauses_following_live_logs() {
     );
 }
 
+fn two_online_devices() -> Vec<arklog_core::DeviceLogDevice> {
+    ["A", "B"]
+        .map(|id| arklog_core::DeviceLogDevice {
+            id: id.into(),
+            label: id.into(),
+            status: "online".into(),
+            detail: String::new(),
+        })
+        .to_vec()
+}
+
+#[test]
+fn ctrl_d_changes_display_without_opening_an_overlay() {
+    let controller = ArkLogController::new("unused-hdc", two_online_devices()).unwrap();
+    let mut app = TerminalApp::new(controller, None, None);
+    let desired = app.controller.desired_stream();
+    assert!(app.show_device_sources());
+    for expected in [Some("A"), Some("B"), None] {
+        app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+        assert_eq!(app.controller.panel_device_id(), expected);
+        assert_eq!(app.overlay, OverlayMode::None);
+        assert_eq!(app.controller.state().tab(), LogTab::HiLog);
+        assert_eq!(app.controller.desired_stream(), desired);
+    }
+}
+
+#[test]
+fn mouse_selection_in_all_starts_after_the_device_column() {
+    let controller = ArkLogController::new("unused-hdc", two_online_devices()).unwrap();
+    let mut app = TerminalApp::new(controller, None, None);
+    let area = Rect::new(0, 0, 80, 20);
+    let viewport = arklog::app_layout_with_sources(area, true);
+    app.controller
+        .state_mut()
+        .set_viewport_size(viewport.log_content_width, viewport.log_content_height);
+    app.controller
+        .state_mut()
+        .append_lines(["first line"])
+        .unwrap();
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: viewport.log_content.x,
+        row: viewport.log_content.y,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert!(!app.handle_mouse(
+        MouseEvent {
+            column: click.column - 1,
+            ..click
+        },
+        area
+    ));
+    assert!(app.handle_mouse(click, area));
+    assert!(app.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: click.column + 5,
+            ..click
+        },
+        area
+    ));
+    assert_eq!(
+        app.controller
+            .state_mut()
+            .selected_log_text()
+            .unwrap()
+            .as_deref(),
+        Some("first")
+    );
+}
+
 #[test]
 fn shift_tab_switches_between_the_log_views() {
     let controller =
@@ -184,8 +255,7 @@ fn function_keys_select_log_views_even_while_editing_or_browsing_devices() {
         assert_eq!(app.controller.state().tab(), LogTab::FaultLog);
     }
 
-    app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
-    assert_eq!(app.overlay, OverlayMode::Devices);
+    app.overlay = OverlayMode::Devices;
     app.handle_key(KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE));
     assert_eq!(app.controller.state().tab(), LogTab::HiLog);
     assert_eq!(app.overlay, OverlayMode::None);

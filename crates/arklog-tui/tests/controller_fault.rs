@@ -58,7 +58,7 @@ fn equivalent_device_refresh_preserves_fault_log_and_selection() {
 }
 
 #[test]
-fn changing_device_clears_session_data_before_the_next_stream() {
+fn changing_the_device_panel_preserves_workspace_logs() {
     let devices = ["USB-01", "USB-02"]
         .into_iter()
         .map(|id| DeviceLogDevice {
@@ -75,10 +75,11 @@ fn changing_device_clears_session_data_before_the_next_stream() {
         .append_lines(["old device log"])
         .expect("old log");
 
-    controller.next_device().expect("next device");
+    controller.cycle_panel().expect("show USB-01");
+    controller.cycle_panel().expect("show USB-02");
 
     assert_eq!(controller.selected_device().expect("device").id, "USB-02");
-    assert_eq!(controller.state().raw_count(), 0);
+    assert_eq!(controller.state().raw_count(), 1);
     assert!(controller.fault_result().is_none());
 }
 
@@ -132,18 +133,18 @@ fn fault_result_from_the_previous_device_is_discarded() {
     let mut controller = ArkLogController::new(delayed_fixture_path().to_string_lossy(), devices)
         .expect("controller");
 
-    controller.next_device().expect("explicitly select USB-02");
+    controller.cycle_panel().expect("select USB-01");
     controller
         .request_fault_log_refresh()
         .expect("request fault refresh");
-    controller.next_device().expect("select USB-01");
+    controller.cycle_panel().expect("select USB-02");
 
     std::thread::sleep(Duration::from_millis(1_100));
     controller
         .pump_background_tasks()
         .expect("pump background tasks");
-    // The selected device has no request/result; USB-02 data must not leak into it.
-    assert_eq!(controller.selected_device().expect("device").id, "USB-01");
+    // The selected device has no request/result; USB-01 data must not leak into it.
+    assert_eq!(controller.selected_device().expect("device").id, "USB-02");
     assert_eq!(controller.fault_state(), &FaultLogState::Idle);
     assert!(controller.fault_result().is_none());
 }

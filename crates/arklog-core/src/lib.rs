@@ -71,6 +71,19 @@ impl<R: CommandRunner> HdcClient<R> {
     }
 
     pub fn list_devices(&self) -> Result<Vec<DeviceLogDevice>, String> {
+        let mut devices = self.list_device_statuses()?;
+        for device in devices
+            .iter_mut()
+            .filter(|device| device.status == "online")
+        {
+            if let Some(label) = self.device_display_label(&device.id) {
+                device.label = label;
+            }
+        }
+        Ok(devices)
+    }
+
+    pub fn list_device_statuses(&self) -> Result<Vec<DeviceLogDevice>, String> {
         let args = ["list", "targets", "-v"].map(str::to_string);
         let output = self
             .runner
@@ -86,24 +99,25 @@ impl<R: CommandRunner> HdcClient<R> {
         {
             return Err(message.trim().to_string());
         }
-        let mut devices = parse_hdc_targets(&combined);
-        if !output.success && devices.is_empty() {
-            let message = combined.trim();
+        if !output.success {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let message = if stderr.trim().is_empty() {
+                combined.trim()
+            } else {
+                stderr.trim()
+            };
             return Err(if message.is_empty() {
                 "HDC device discovery failed".to_string()
             } else {
                 message.to_string()
             });
         }
-        for device in devices
-            .iter_mut()
-            .filter(|device| device.status == "online")
-        {
-            if let Some(phone_code) = self.phone_code(&device.id) {
-                device.label = format!("{phone_code}{DEVICE_LABEL_SEPARATOR}{}", device.id);
-            }
-        }
-        Ok(devices)
+        Ok(parse_hdc_targets(&combined))
+    }
+
+    pub fn device_display_label(&self, device_id: &str) -> Option<String> {
+        self.phone_code(device_id)
+            .map(|code| format!("{code}{DEVICE_LABEL_SEPARATOR}{device_id}"))
     }
 
     fn phone_code(&self, device_id: &str) -> Option<String> {

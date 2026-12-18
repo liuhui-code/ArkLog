@@ -2,18 +2,20 @@ use arklog_core::{DeviceFaultLogFetchResult, DeviceLogDevice};
 use ratatui::{
     layout::{Constraint, Layout, Rect},
     text::{Line, Span},
-    widgets::{Block, Paragraph, Tabs},
+    widgets::{Block, Paragraph},
     Frame,
 };
 use regex::Regex;
 
 use crate::{
-    input_ui::render_text_input, theme, LogSelection, LogTab, StreamAction, StreamState,
+    log_geometry::display_width, theme, LogSelection, LogTab, StreamAction, StreamState,
     TextInputView,
 };
 
+mod header;
 mod log_lines;
 use crate::{DecorationCache, DecorationViewport, WindowDecorations};
+use header::render_header;
 use log_lines::styled_decorated_lines;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +65,11 @@ pub struct AppView<'a> {
     pub fault_scroll: usize,
 }
 
+pub struct DevicePanelView<'a> {
+    pub active_streams: usize,
+    pub sources: Option<&'a [Option<String>]>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AppLayoutGeometry {
     pub controls: Rect,
@@ -93,6 +100,17 @@ pub fn app_layout(area: Rect) -> AppLayoutGeometry {
     }
 }
 
+pub fn app_layout_with_sources(area: Rect, show_sources: bool) -> AppLayoutGeometry {
+    let mut layout = app_layout(area);
+    if show_sources && !layout.log_content.is_empty() {
+        let width = theme::log_source_column_width(area.width);
+        layout.log_content.x += width;
+        layout.log_content.width -= width;
+        layout.log_content_width = usize::from(layout.log_content.width);
+    }
+    layout
+}
+
 /// Synchronous snapshot convenience. The live terminal uses prepared decorations.
 pub fn render_app(frame: &mut Frame, view: AppView<'_>) {
     let geometry = app_layout(frame.area());
@@ -119,6 +137,24 @@ pub fn render_app_with_decorations(
     view: AppView<'_>,
     decorations: &WindowDecorations,
 ) {
+    render_app_inner(frame, view, decorations, None);
+}
+
+pub fn render_app_with_device_panels(
+    frame: &mut Frame,
+    view: AppView<'_>,
+    decorations: &WindowDecorations,
+    panels: DevicePanelView<'_>,
+) {
+    render_app_inner(frame, view, decorations, Some(panels));
+}
+
+fn render_app_inner(
+    frame: &mut Frame,
+    view: AppView<'_>,
+    decorations: &WindowDecorations,
+    panels: Option<DevicePanelView<'_>>,
+) {
     frame.render_widget(Block::new().style(theme::canvas()), frame.area());
     if frame.area().width < theme::MIN_TERMINAL_WIDTH
         || frame.area().height < theme::MIN_TERMINAL_HEIGHT
@@ -130,206 +166,17 @@ pub fn render_app_with_decorations(
         return;
     }
     let layout = app_layout(frame.area());
-    render_header(frame, layout.controls, &view);
+    render_header(frame, layout.controls, &view, panels.as_ref());
     if view.overlay == OverlayMode::Devices {
         render_devices(frame, layout.workspace, &view);
     } else {
         match view.tab {
-            LogTab::HiLog => render_hilog(frame, layout.workspace, &view, decorations),
+            LogTab::HiLog => {
+                render_hilog(frame, layout.workspace, &view, decorations, panels.as_ref())
+            }
             LogTab::FaultLog => render_fault_log(frame, layout.workspace, &view),
         }
     }
-}
-
-fn render_header(frame: &mut Frame, area: Rect, view: &AppView<'_>) {
-    let editing_query = matches!(view.input_mode, InputMode::Filter | InputMode::Find);
-    let narrow = area.width < theme::NARROW_CONTROLS_BREAKPOINT;
-    let query_shows_connection = view.overlay == OverlayMode::None
-        && view.input_mode == InputMode::Normal
-        && is_connection_error(view.connection_status);
-    let show_connection_summary = view.device_id.is_none() && !query_shows_connection;
-    let show_connection_details = view.device_id.is_none() && query_shows_connection;
-    let device_width = match (editing_query, show_connection_details, narrow) {
-        (true, _, _) => theme::EDITING_DEVICE_WIDTH,
-        (false, true, true) => theme::NARROW_EMPTY_DEVICE_WIDTH,
-        (false, true, false) => theme::EMPTY_DEVICE_WIDTH,
-        (false, false, true) => theme::NARROW_DEVICE_WIDTH,
-        (false, false, false) => theme::CONNECTED_DEVICE_WIDTH,
-    };
-    let status_width = if show_connection_summary {
-        theme::CONNECTION_STATUS_WIDTH
-    } else if view.device_id.is_none() {
-        theme::HIDDEN_STREAM_WIDTH
-    } else if editing_query || narrow {
-        theme::NARROW_STREAM_STATUS_WIDTH
-    } else {
-        theme::CONNECTED_STREAM_STATUS_WIDTH
-    };
-    let [device, tabs, query, stream] = Layout::horizontal([
-        Constraint::Length(device_width),
-        Constraint::Length(theme::LOG_TABS_WIDTH),
-        Constraint::Fill(1),
-        Constraint::Length(status_width),
-    ])
-    .areas(area);
-    let pending_hint = match view.pending_stream_action {
-        Some(StreamAction::Start) => " · START QUEUED",
-        Some(StreamAction::Stop) => " · STOP QUEUED",
-        None => "",
-    };
-    let device_label = view.device_id.map(|id| {
-        view.devices
-            .iter()
-            .find(|device| device.id == id)
-            .map_or(id, |device| device.label.as_str())
-    });
-    let device_line = match device_label {
-        Some(label) => Line::from(vec![
-            Span::styled("● ", theme::connection_status(view.device_status)),
-            Span::styled(label, theme::emphasized_text()),
-            Span::raw(format!(
-                "{}{}",
-                theme::DEVICE_FIELD_GAP,
-                view.device_status.to_ascii_uppercase()
-            )),
-        ]),
-        None if show_connection_summary => Line::styled(
-            match view.pending_stream_action {
-                Some(StreamAction::Start) => "START QUEUED",
-                Some(StreamAction::Stop) => "STOP QUEUED",
-                None if view.connection_status == "Select an online device" => "Select device",
-                None => "No devices",
-            },
-            theme::text(theme::Tone::Warning),
-        ),
-        None => Line::styled(
-            format!("No devices · {}{pending_hint}", view.connection_status),
-            theme::text(theme::Tone::Warning),
-        ),
-    };
-    frame.render_widget(
-        Paragraph::new(device_line).block(theme::panel(" DEVICE ")),
-        device,
-    );
-    frame.render_widget(
-        Tabs::new([" HiLog ", " Fault Log "])
-            .select(usize::from(view.tab == LogTab::FaultLog))
-            .divider("│")
-            .highlight_style(theme::selected_tab())
-            .block(theme::panel(" LOG VIEWS · F1/F2 ")),
-        tabs,
-    );
-    render_query(frame, query, view);
-    let (stream_label, tone) = match view.stream_state {
-        StreamState::Starting => ("◌ STARTING", theme::Tone::Info),
-        StreamState::Streaming => ("● LIVE", theme::Tone::Success),
-        StreamState::Stopping => ("◌ STOPPING", theme::Tone::Warning),
-        StreamState::Stopped => ("■ STOPPED", theme::Tone::Warning),
-        StreamState::Error { active: true, .. } => ("! ACTIVE", theme::Tone::Error),
-        StreamState::Error { active: false, .. } => ("! STOPPED", theme::Tone::Error),
-    };
-    let stream_detail = match (view.stream_state, view.pending_stream_action) {
-        (StreamState::Stopping, Some(StreamAction::Start)) => "RESTART QUEUED",
-        (StreamState::Starting, Some(StreamAction::Stop)) => "STOP QUEUED",
-        _ => view.stream_state.message(),
-    };
-    let stream_line = if view.device_id.is_none() {
-        Line::from("")
-    } else {
-        Line::from(vec![
-            Span::styled(stream_label, theme::strong_text(tone)),
-            Span::raw(format!("{}{stream_detail}", theme::DEVICE_FIELD_GAP)),
-        ])
-    };
-    if show_connection_summary {
-        let (label, tone) = match view.connection_status {
-            "No devices" => ("NO DEVICES", theme::Tone::Warning),
-            "Refreshing devices" => ("REFRESHING", theme::Tone::Info),
-            "Select an online device" => ("SELECT DEVICE", theme::Tone::Warning),
-            "Devices ready" => ("READY", theme::Tone::Info),
-            _ => ("HDC ERROR", theme::Tone::Error),
-        };
-        frame.render_widget(
-            Paragraph::new(Span::styled(label, theme::strong_text(tone)))
-                .block(theme::panel(" CONNECTION ")),
-            stream,
-        );
-    } else if view.device_id.is_some() {
-        frame.render_widget(
-            Paragraph::new(stream_line).block(theme::panel(" STREAM ")),
-            stream,
-        );
-    }
-}
-
-fn is_connection_error(status: &str) -> bool {
-    !matches!(
-        status,
-        "Devices ready" | "No devices" | "Refreshing devices" | "Select an online device"
-    )
-}
-
-fn render_query(frame: &mut Frame, area: Rect, view: &AppView<'_>) {
-    let (title, value, tone) = if view.overlay == OverlayMode::Devices {
-        (
-            " CONNECTED DEVICES · Ctrl+R refresh · ESC CLOSE ",
-            view.connection_status,
-            theme::Tone::Info,
-        )
-    } else {
-        match view.input_mode {
-            InputMode::Filter => (
-                " REGEX FILTER · TAB COMPLETE · ENTER APPLY · ↑/↓ HISTORY ",
-                view.input.text,
-                theme::Tone::Warning,
-            ),
-            InputMode::Find => (
-                " FIND IN HILOG · ENTER NEXT · Ctrl+A/C/X/V/Z ",
-                view.input.text,
-                theme::Tone::Accent,
-            ),
-            InputMode::Normal if is_connection_error(view.connection_status) => {
-                (" CONNECTION ", view.connection_status, theme::Tone::Error)
-            }
-            InputMode::Normal if view.tab == LogTab::FaultLog => (
-                " FAULT LOG · Ctrl+R REFRESH ",
-                "Inspect raw device diagnostics",
-                theme::Tone::Muted,
-            ),
-            InputMode::Normal => (
-                " REGEX FILTER · Ctrl+E TO EDIT ",
-                if view.filter_query.is_empty() {
-                    "<all raw logs>"
-                } else {
-                    view.filter_query
-                },
-                theme::Tone::Muted,
-            ),
-        }
-    };
-    if matches!(view.input_mode, InputMode::Filter | InputMode::Find) {
-        let mut input = view.input;
-        if view.input_mode == InputMode::Filter
-            && view.overlay == OverlayMode::None
-            && view.tab == LogTab::HiLog
-            && input.text.is_empty()
-        {
-            input.suggestion = Some(theme::FILTER_INPUT_HINT);
-        }
-        render_text_input(frame, area, title, input, tone);
-        return;
-    }
-    let error = view.action_error.or(view.filter_error);
-    let value = error.unwrap_or(value);
-    let tone = if error.is_some() {
-        theme::Tone::Error
-    } else {
-        tone
-    };
-    frame.render_widget(
-        Paragraph::new(Span::styled(value, theme::text(tone))).block(theme::panel(title)),
-        area,
-    );
 }
 
 fn render_devices(frame: &mut Frame, area: Rect, view: &AppView<'_>) {
@@ -399,6 +246,7 @@ fn render_hilog(
     area: Rect,
     view: &AppView<'_>,
     decorations: &WindowDecorations,
+    panels: Option<&DevicePanelView<'_>>,
 ) {
     let content_height = theme::panel_content_height(area.height);
     let mut lines = Vec::with_capacity(content_height);
@@ -409,7 +257,21 @@ fn render_hilog(
             selection.range_for_record(visible_index, raw.len())
         });
         if let Some(decoration) = decorations.lines.get(offset) {
-            lines.extend(styled_decorated_lines(raw, decoration, current, &selected));
+            let mut rows = styled_decorated_lines(raw, decoration, current, &selected);
+            if let Some(sources) = panels.and_then(|panels| panels.sources) {
+                let width = theme::log_source_column_width(frame.area().width);
+                let source = sources.get(offset).and_then(Option::as_deref);
+                for (row_index, row) in rows.iter_mut().enumerate() {
+                    let prefix = source_column(
+                        if row_index == 0 { source } else { None },
+                        view.devices,
+                        width,
+                    );
+                    row.spans
+                        .insert(0, Span::styled(prefix, theme::log_source(current)));
+                }
+            }
+            lines.extend(rows);
         }
         if lines.len() == content_height {
             break;
@@ -421,8 +283,19 @@ fn render_hilog(
         "SCROLL PAUSED · Ctrl+G TO LATEST"
     };
     let wrap = if view.soft_wrap { " · WRAP ON" } else { "" };
+    let panel_title = panels
+        .map(|_| {
+            let device = view.device_id.unwrap_or("All");
+            let width = theme::log_source_column_width(frame.area().width);
+            if let Some(alias) = source_alias(device, view.devices, width) {
+                format!("{alias} · {device} · ")
+            } else {
+                format!("{device} · ")
+            }
+        })
+        .unwrap_or_default();
     let title = format!(
-        " {mode}{wrap}{}{} · {} / {} VISIBLE · FIND {}/{} ",
+        " {panel_title}{mode}{wrap}{}{} · {} / {} VISIBLE · FIND {}/{} ",
         if decorations.indexing {
             theme::INDEXING
         } else {
@@ -441,6 +314,36 @@ fn render_hilog(
         view.find_status.1
     );
     frame.render_widget(Paragraph::new(lines).block(theme::panel(title)), area);
+}
+
+fn source_alias(id: &str, devices: &[DeviceLogDevice], width: u16) -> Option<String> {
+    let label_width = width - theme::LOG_SOURCE_SEPARATOR_WIDTH;
+    let reserved_alias = id.strip_prefix('D').is_some_and(|digits| {
+        !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+    });
+    if display_width(id) <= u64::from(label_width) && !reserved_alias {
+        return None;
+    }
+    Some(
+        devices
+            .iter()
+            .position(|device| device.id == id)
+            .map_or_else(|| "?".to_owned(), |index| format!("D{}", index + 1)),
+    )
+}
+
+fn source_column(source: Option<&str>, devices: &[DeviceLogDevice], width: u16) -> String {
+    let source = source.unwrap_or("");
+    let alias = source_alias(source, devices, width);
+    let label = alias.as_deref().unwrap_or(source);
+    let padding =
+        u64::from(width - theme::LOG_SOURCE_SEPARATOR_WIDTH).saturating_sub(display_width(label));
+    format!(
+        "{label}{:padding$}{}",
+        "",
+        theme::LOG_SOURCE_SEPARATOR,
+        padding = padding as usize
+    )
 }
 
 fn render_fault_log(frame: &mut Frame, area: Rect, view: &AppView<'_>) {
@@ -495,4 +398,94 @@ fn render_fault_log(frame: &mut Frame, area: Rect, view: &AppView<'_>) {
         Paragraph::new(visible_raw).block(theme::panel(" RAW DIAGNOSTIC · PgUp/PgDn inspect ")),
         inspector,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{backend::TestBackend, Terminal};
+
+    #[test]
+    fn mixed_view_places_source_and_text_in_distinct_columns() {
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        let lines = vec!["1 W first".to_owned(), "2 E second".to_owned()];
+        let devices = ["phone-a", "device-id-that-needs-a-short-alias"].map(|id| DeviceLogDevice {
+            id: id.into(),
+            label: id.into(),
+            status: "online".into(),
+            detail: String::new(),
+        });
+        let sources = devices.each_ref().map(|device| Some(device.id.clone()));
+        let layout = app_layout_with_sources(Rect::new(0, 0, 80, 20), true);
+        let decorations = DecorationCache::new().prepare(
+            &lines,
+            0,
+            DecorationViewport {
+                width: layout.log_content_width,
+                height: layout.log_content_height,
+                horizontal_offset: 0,
+                soft_wrap: false,
+                start_cell: 0,
+            },
+        );
+        terminal
+            .draw(|frame| {
+                render_app_with_device_panels(
+                    frame,
+                    AppView {
+                        device_id: None,
+                        device_status: "",
+                        devices: &devices,
+                        selected_device: 0,
+                        tab: LogTab::HiLog,
+                        stream_state: &StreamState::Streaming,
+                        pending_stream_action: None,
+                        connection_status: "Devices ready",
+                        fault_status: "",
+                        action_error: None,
+                        raw_count: 2,
+                        visible_count: 2,
+                        following_latest: false,
+                        filter_query: "",
+                        active_filter: None,
+                        filter_error: None,
+                        find_query: "",
+                        find_status: (0, 0),
+                        current_find_visible_index: None,
+                        window_start: 0,
+                        window_start_cell: 0,
+                        horizontal_offset: 0,
+                        soft_wrap: false,
+                        lines: &lines,
+                        log_selection: None,
+                        input_mode: InputMode::Normal,
+                        overlay: OverlayMode::None,
+                        input: TextInputView::at_end(""),
+                        fault_result: None,
+                        selected_fault: 0,
+                        fault_scroll: 0,
+                    },
+                    &decorations,
+                    DevicePanelView {
+                        active_streams: 2,
+                        sources: Some(&sources),
+                    },
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let original = app_layout(buffer.area).log_content;
+        let read = |x: u16, y: u16, width: u16| -> String {
+            (x..x + width)
+                .map(|column| buffer[(column, y)].symbol())
+                .collect()
+        };
+        assert_eq!(read(original.x, original.y, 7), "phone-a");
+        assert_eq!(read(original.x, original.y + 1, 2), "D2");
+        assert_eq!(read(layout.log_content.x, original.y, 9), "1 W first");
+        assert_eq!(
+            buffer[(original.x, original.y)].fg,
+            buffer[(original.x, original.y + 1)].fg
+        );
+    }
 }

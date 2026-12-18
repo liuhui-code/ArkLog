@@ -142,11 +142,9 @@ impl TerminalApp {
             AppCommand::ToggleStream => self.toggle_stream(),
             AppCommand::Refresh => self.refresh(),
             AppCommand::ToggleDevices => {
-                self.overlay = if self.overlay == OverlayMode::Devices {
-                    OverlayMode::None
-                } else {
-                    OverlayMode::Devices
-                };
+                self.fault_scroll = 0;
+                let result = self.controller.cycle_panel();
+                self.record(result);
             }
             AppCommand::EditFilter if self.controller.state().tab() == LogTab::HiLog => {
                 self.controller
@@ -179,11 +177,7 @@ impl TerminalApp {
             AppCommand::FollowLatest => self.controller.state_mut().follow_latest(),
             AppCommand::Clear => {
                 let started = Instant::now();
-                let result = self
-                    .controller
-                    .state_mut()
-                    .clear()
-                    .map_err(|error| error.to_string());
+                let result = self.controller.clear();
                 if let Some(diagnostics) = &self.diagnostics {
                     diagnostics.record_clear_finished(&result, started.elapsed());
                 }

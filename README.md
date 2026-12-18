@@ -6,9 +6,9 @@ macOS Terminal/iTerm2，不再依赖浏览器窗口承载实时日志。
 
 ## 当前能力
 
-- 通过 `hdc list targets -v` 发现设备，使用 `Ctrl+D` 查看和刷新完整连接列表；对在线设备按需读取 `/version/special_cust`，并以“手机代号 设备 ID”显示，读取失败时保留原 ID
-- 通过 `hdc -t <device> hilog -v epoch` 启停 HiLog；Running/Stopped 意图由 Controller 持久保存，设备短暂离线或 HDC 故障不会取消自动恢复；等待设备时约每秒发现一次，采集中约每五秒核对设备列表，不以日志安静作为掉线信号
-- 使用最多 50 行/首条后 100 ms 等待预算的批次和固定 8 批次通道传输，拥塞时背压而不丢行（100 ms 不是端到端硬 SLA）
+- 通过 `hdc list targets -v` 发现设备；在线设备可显示从 `/version/special_cust` 读取的手机代号和原始设备 ID
+- 启动时并行采集所有在线设备，采集中上线的设备会自动加入，离线设备按同一 ID 恢复采集。`Ctrl+D` 只在「全部」和单设备面板间切换显示
+- 每路采集使用最多 50 行/首条后 100 ms 等待预算的批次和固定 8 批次通道传输，拥塞时通过背压控制队列长度
 - 通过单一、不区分大小写的正则表达式过滤并高亮全部非空命中，正则源和编译内存都有硬上限
 - 实时消费按批次和时间预算让位；有消费活动时不再固定等待完整 30 ms，重绘与采集分别调度
 - 修改过滤后分批重扫完整会话，`INDEXING` 表示结果尚未完整；新过滤、Clear 或会话替换会取消旧扫描
@@ -22,8 +22,8 @@ macOS Terminal/iTerm2，不再依赖浏览器窗口承载实时日志。
 - HiLog/Fault Log 共用工作区，通过 `F1`/`F2` 直接选择；普通浏览时也支持 `Tab`/`Shift+Tab` 切换，Fault Log 可刷新和浏览原始诊断
 - 顶部设备、日志视图、过滤/查找和流状态共用一行紧凑控制区；没有底部状态栏，HiLog 使用完整工作区宽度
 - HDC 查询带超时与输出上限，设备刷新、Fault Log 查询和停流均不阻塞界面线程
-- `Clear` 不停止日志流，只开启一个新的空会话
-- 可选 MCP 只读工具，让 AI Agent 查询运行中会话的 HiLog，支持多种时间格式的起止范围、正则和分页
+- `Clear` 一次清空所有设备的本地 HiLog，所有在采集的设备继续写入新会话。设备上的 HiLog 缓冲保留，重连时设备可能再次发送缓冲中的记录
+- 无界面 CLI 支持设备列表、多设备采集和按设备查询。可选 MCP 只读工具支持按设备查询时间范围或判断正则是否命中
 - 不使用 SQLite，不跨启动保留 HiLog
 - 完整 HiLog 写入进程生命周期临时文件；内存只保留有界批次、索引状态和当前视窗
 - release 压力探针对 100,000 行执行 50 MiB RSS 硬门禁
@@ -90,9 +90,46 @@ $env:ARKLOG_HDC_PATH = "C:\path\to\hdc.exe"
 cargo run -p arklog --release
 ```
 
+### 多设备采集与 CLI
+
+用 `arklog --help` 查看命令，用 `arklog devices --help`、`arklog logs --help` 或 `arklog query --help` 查看子命令选项。以下例子假定可执行文件名为 `arklog`。用 `devices` 输出的实际设备 ID 替换示例中的 `A` 和 `B`。
+
+macOS，在第一个终端启动采集并开启本机查询通道。可将最后一行改为 `ARKLOG_MCP_PORT=38765 arklog` 来使用 TUI。
+
+```bash
+arklog devices --json
+ARKLOG_MCP_PORT=38765 arklog logs --format jsonl
+```
+
+在第二个终端查询同一时间段内两台设备的日志。查询客户端默认使用端口 `38765`。
+
+```bash
+arklog query --device A --start 2026-12-18T10:00:00+08:00 --end 2026-12-18T10:05:00+08:00
+arklog query --device B --start 2026-12-18T10:00:00+08:00 --end 2026-12-18T10:05:00+08:00
+```
+
+Windows PowerShell，在第一个终端启动采集。在第二个终端分别执行两条查询。
+
+```powershell
+# 第一个终端
+arklog devices --json
+$env:ARKLOG_MCP_PORT = '38765'
+arklog logs --format jsonl
+```
+
+```powershell
+# 第二个终端
+arklog query --device A --start '2026-12-18T10:00:00+08:00' --end '2026-12-18T10:05:00+08:00'
+arklog query --device B --start '2026-12-18T10:00:00+08:00' --end '2026-12-18T10:05:00+08:00'
+```
+
+`logs` 默认输出带设备 ID 的文本，`--format jsonl` 每行输出 `device_id`、`seq`、`timestamp_ms` 和 `text`。`Ctrl+C` 停止整组命令行采集。`query` 从运行中的采集进程读取指定设备的本地暂存日志，按该设备的采集顺序输出 JSONL，每行含 `device_id`、`index`、`timestamp_ms` 和 `text`。起止时间都包含在查询范围内，零条匹配时 stdout 为空。已知的离线设备仍可查询其在当前本地会话中已经采到的日志。
+
+采集进程须设置 `ARKLOG_MCP_PORT` 才会开放本机查询。如果采集进程使用其他端口，第二个终端也须设置相同的 `ARKLOG_MCP_PORT`。查询基于采集快照，和 TUI 当前显示的面板、Filter 或 Find 无关。 [多设备采集规格](docs/specs/multi-device-capture.md)
+
 ## AI Agent / MCP 查询
 
-先开启运行中 TUI 的本机查询通道（默认不开启）：
+先在 TUI 启动前设置本机查询端口，使用 `arklog logs` 的无界面采集进程也可设置同一环境变量。
 
 ```bash
 ARKLOG_MCP_PORT=38765 cargo run -p arklog --release
@@ -120,27 +157,27 @@ $env:ARKLOG_MCP_PORT = "38765"
 }
 ```
 
-`--mcp` 通过标准输入/输出提供 MCP，不启动另一个 TUI 或 HDC。它连接已经运行的
-ArkLog；两端端口必须相同，适配器未设置端口时使用 `38765`。多个 TUI 可分别选择
-不同端口（`1`–`65535`）；端口被占用时启动明确失败。通道只监听 `127.0.0.1`，开启后
-本机进程可读取当前日志。关闭 TUI 即关闭查询通道。
+`--mcp` 通过标准输入/输出提供 MCP，并连接已经运行的采集进程。两端须使用相同端口，适配器默认使用 `38765`。多个采集进程可分别使用不同端口（`1`–`65535`），端口已被占用时启动报错。通道只监听 `127.0.0.1`，开启后本机进程可读取当前日志。采集进程退出时关闭查询通道。
 
 提供三个只读工具：
 
-- `arklog_session`：当前会话标识、设备 ID 和原始记录数。
-- `arklog_query_logs`：一次返回指定时间范围内的全部原始 HiLog，不受界面正则或 Find 影响。
-- `arklog_has_logs`：判断指定时间戳之后是否存在匹配正则的日志，返回 `{"exists": true/false}`。
+- `arklog_session` 返回对应设备的会话标识、设备 ID 和原始记录数。
+- `arklog_query_logs` 一次返回对应设备在指定时间范围内的全部原始 HiLog，结果独立于界面正则和 Find。
+- `arklog_has_logs` 判断对应设备在指定时间戳之后是否存在匹配正则的日志，返回 `{"exists": true/false}`。
+
+三个工具都接受 HDC 原始 `device_id`，一次查询一台设备。只有一台已知设备时可省略。多台已知设备时须显式指定，已知设备包括本次会话内曾发现的离线设备。重连会轮换该设备的 MCP 查询会话，使用 `arklog query` 可以查询当前本地会话中仍保留的重连前日志。
 
 `arklog_query_logs` 参数示例：
 
 ```json
 {
+  "device_id": "A",
   "start": "2026-11-03T10:00:00+08:00",
   "end": "2026-11-03T10:05:00+08:00"
 }
 ```
 
-`start` 和 `end` 是唯一的查询参数，两者都必填，且均包含边界。允许混用以下格式：
+`start` 和 `end` 都必填，均包含边界，允许混用以下格式。
 
 - Unix 毫秒整数或数字字符串，例如 `1793527200000`、`"1793527200000"`；不会自动猜测为秒。
 - RFC 3339，例如 `"2026-11-03T10:00:00.123+08:00"`、`"2026-11-03T02:00:00Z"`。
@@ -162,6 +199,7 @@ ArkLog；两端端口必须相同，适配器未设置端口时使用 `38765`。
 
 ```json
 {
+  "device_id": "A",
   "after": 1793527200000,
   "regex": "error|timeout|失败"
 }
@@ -176,12 +214,12 @@ ArkLog；两端端口必须相同，适配器未设置端口时使用 `38765`。
 
 ## 键盘操作
 
-- `F1` / `F2`：直接打开 HiLog / Fault Log；在过滤、查找或设备列表中也可使用，未应用的输入草稿不会自动提交
+- `F1` / `F2`：直接打开 HiLog / Fault Log。Fault Log 按设备查看，多设备时可先用 `Ctrl+D` 切到目标设备。未应用的输入草稿不会自动提交
 - `Tab` / `Shift+Tab`：普通浏览时切换 HiLog/Fault Log；Windows Terminal 的 `Ctrl+Tab` / `Ctrl+Shift+Tab` 切换的是终端自身标签页
-- `Ctrl+D`：打开/关闭设备连接列表
-- `Ctrl+S`：启动/停止 HiLog；刷新或启停过渡期间再次按下可取消/反转待执行操作
-- `Ctrl+R`：刷新设备连接列表或当前 Fault Log
-- `←`/`→`：在 HiLog 正文横向浏览；在设备列表中切换设备
+- `Ctrl+D`：在「全部」和各设备面板间循环切换，只改变显示范围
+- `Ctrl+S`：启动或停止整组 HiLog 采集，刷新或启停过渡期间再次按下可取消或反转待执行操作
+- `Ctrl+R`：刷新设备发现结果或当前设备的 Fault Log
+- `←`/`→`：在 HiLog 正文横向浏览
 - `Home`：在 HiLog 正文回到第 0 列
 - `Ctrl+W`：仅在 HiLog 正文切换 Soft Wrap
 - `Ctrl+E`：编辑正则过滤；编辑时 `↑`/`↓` 浏览更旧/更新的成功表达式
@@ -190,7 +228,7 @@ ArkLog；两端端口必须相同，适配器未设置端口时使用 `38765`。
 - `↑`/`↓`：滚动 HiLog 或选择 Fault Log 条目
 - `PageUp`/`PageDown`：滚动 HiLog 或当前 Fault Log 原始诊断
 - `Ctrl+G`：回到最新
-- `Ctrl+L`：清空当前 HiLog 会话
+- `Ctrl+L`：在任意 HiLog 面板一次清空所有设备的本地日志，采集继续
 - `Ctrl+Q`：安全停止日志流并退出
 
 正则和查找输入框支持桌面文本编辑习惯：Windows 使用 `Ctrl`，macOS 使用 `⌘`；
@@ -213,7 +251,7 @@ HiLog 正文支持应用内选择与复制（Windows Terminal 同样适用）：
   单次复制最多 1 MiB、10,000 条记录，超出时明确报错并保留原剪贴板内容。
 
 鼠标捕获只在 HiLog 正文浏览时启用，退出、进入查询编辑器或切换视图时释放。
-Fault Log 的屏幕选区仍由终端处理。`Ctrl+C` 不作为 ArkLog 的退出键。
+Fault Log 的屏幕选区仍由终端处理。TUI 使用 `Ctrl+Q` 退出，`arklog logs` 使用 `Ctrl+C` 停止采集并退出。
 Windows 经典控制台运行期间会关闭 Quick Edit，避免鼠标误选文本后暂停控制台 I/O、
 导致全部快捷键失去响应；退出时恢复启动前的控制台输入设置。
 

@@ -1,6 +1,45 @@
 use arklog::SessionLogStore;
 
 #[test]
+fn device_scope_changes_the_projection_and_clear_keeps_it() {
+    use std::time::Duration;
+
+    let mut store = SessionLogStore::new().unwrap();
+    store.append_device_lines("A", ["A original"]).unwrap();
+    store.append_device_lines("B", ["B original"]).unwrap();
+    assert_eq!(
+        store.visible_window(0, 10).unwrap(),
+        ["A original", "B original"]
+    );
+    assert_eq!(store.visible_device_at(0).unwrap().as_deref(), Some("A"));
+    assert_eq!(store.visible_device_at(1).unwrap().as_deref(), Some("B"));
+
+    store.set_device_scope(Some("B")).unwrap();
+    store.append_device_lines("A", ["A pending"]).unwrap();
+    store.append_device_lines("B", ["B pending"]).unwrap();
+    while store.is_indexing() {
+        store.pump_query_index(1, Duration::MAX).unwrap();
+    }
+    assert_eq!(
+        store.visible_window(0, 10).unwrap(),
+        ["B original", "B pending"]
+    );
+    assert_eq!(store.visible_device_at(0).unwrap().as_deref(), Some("B"));
+
+    store.clear().unwrap();
+    store.append_device_lines("B", ["B after clear"]).unwrap();
+    store.append_device_lines("A", ["A after clear"]).unwrap();
+    assert_eq!(store.visible_window(0, 10).unwrap(), ["B after clear"]);
+    assert_eq!(store.raw_count(), 2);
+    store.set_device_scope(None).unwrap();
+    store.pump_query_index(10, Duration::MAX).unwrap();
+    assert_eq!(
+        store.visible_window(0, 10).unwrap(),
+        ["B after clear", "A after clear"]
+    );
+}
+
+#[test]
 fn logcat_level_prefix_filters_existing_and_later_lines_by_minimum_severity() {
     let mut store = SessionLogStore::new().unwrap();
     store

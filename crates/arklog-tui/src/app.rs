@@ -1,8 +1,8 @@
 use crate::{mouse_capture::MouseCapture, system_clipboard::SystemClipboard};
 use arklog::{
-    app_layout, render_app_with_decorations, ActionStatus, AppView, ArkLogController,
-    DecorationCache, DecorationViewport, ExecutionLog, InputMode, LiveSchedule, LogTab, McpRuntime,
-    OverlayMode, RuntimeDiagnostics, TextInput,
+    app_layout_with_sources, render_app_with_device_panels, ActionStatus, AppView,
+    ArkLogController, DecorationCache, DecorationViewport, DevicePanelView, ExecutionLog,
+    InputMode, LiveSchedule, LogTab, McpRuntime, OverlayMode, RuntimeDiagnostics, TextInput,
 };
 use ratatui::{
     crossterm::event::{self, Event, KeyEventKind, MouseEvent},
@@ -151,7 +151,8 @@ impl TerminalApp {
                     }
                 }
                 let size = terminal.size()?;
-                let geometry = app_layout(size.into());
+                let show_sources = self.show_device_sources();
+                let geometry = app_layout_with_sources(size.into(), show_sources);
                 self.viewport_height = geometry.log_content_height;
                 self.controller
                     .state_mut()
@@ -160,6 +161,15 @@ impl TerminalApp {
                 let window_start = window.start_record;
                 let window_start_cell = window.start_cell;
                 let lines = window.records;
+                let sources = if show_sources {
+                    Some(
+                        self.controller
+                            .state_mut()
+                            .visible_sources(window_start, lines.len())?,
+                    )
+                } else {
+                    None
+                };
                 let mut decorations = self.decorations.prepare(
                     &lines,
                     window_start,
@@ -175,10 +185,11 @@ impl TerminalApp {
                 terminal.draw(|frame| {
                     let state = self.controller.state();
                     let device = self.controller.selected_device();
-                    render_app_with_decorations(
+                    let fault_requires_panel = self.fault_requires_panel();
+                    render_app_with_device_panels(
                         frame,
                         AppView {
-                            device_id: device.map(|device| device.id.as_str()),
+                            device_id: self.controller.panel_device_id(),
                             device_status: device
                                 .map_or("No devices", |device| device.status.as_str()),
                             devices: self.controller.devices(),
@@ -187,7 +198,11 @@ impl TerminalApp {
                             stream_state: self.controller.stream_state(),
                             pending_stream_action: self.controller.pending_stream_action(),
                             connection_status: self.controller.connection_state().message(),
-                            fault_status: self.controller.fault_state().message(),
+                            fault_status: if fault_requires_panel {
+                                "Press Ctrl+D to choose a device"
+                            } else {
+                                self.controller.fault_state().message()
+                            },
                             action_error: self.action_status.error(),
                             raw_count: state.raw_count(),
                             visible_count: state.visible_count(),
@@ -207,11 +222,19 @@ impl TerminalApp {
                             input_mode: self.input_mode,
                             overlay: self.overlay,
                             input: self.input_view(),
-                            fault_result: self.controller.fault_result(),
+                            fault_result: if fault_requires_panel {
+                                None
+                            } else {
+                                self.controller.fault_result()
+                            },
                             selected_fault: self.controller.selected_fault(),
                             fault_scroll: self.fault_scroll,
                         },
                         &decorations,
+                        DevicePanelView {
+                            active_streams: self.controller.active_device_count(),
+                            sources: sources.as_deref(),
+                        },
                     );
                 })?;
                 schedule.did_draw(Instant::now());
@@ -260,7 +283,7 @@ impl TerminalApp {
         if !self.browsing_hilog() {
             return false;
         }
-        let content = app_layout(area).log_content;
+        let content = app_layout_with_sources(area, self.show_device_sources()).log_content;
         match self.controller.state_mut().handle_log_mouse(mouse, content) {
             Ok(changed) => changed,
             Err(error) => {
@@ -274,5 +297,15 @@ impl TerminalApp {
         self.input_mode == InputMode::Normal
             && self.overlay == OverlayMode::None
             && self.controller.state().tab() == LogTab::HiLog
+    }
+
+    fn show_device_sources(&self) -> bool {
+        self.controller.state().tab() == LogTab::HiLog
+            && self.controller.panel_device_id().is_none()
+            && self.controller.devices().len() > 1
+    }
+
+    fn fault_requires_panel(&self) -> bool {
+        self.controller.panel_device_id().is_none() && self.controller.devices().len() > 1
     }
 }

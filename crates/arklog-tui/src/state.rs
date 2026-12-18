@@ -37,7 +37,7 @@ pub struct DisplayWindow {
 }
 
 pub struct ArkLogState {
-    store: SessionLogStore,
+    pub(crate) store: SessionLogStore,
     viewport_anchor: Option<ViewportAnchor>,
     filter_query: String,
     filter_error: Option<String>,
@@ -81,6 +81,19 @@ impl ArkLogState {
         S: AsRef<str>,
     {
         self.store.append_lines(lines)
+    }
+
+    pub fn visible_sources(&mut self, start: u64, count: usize) -> io::Result<Vec<Option<String>>> {
+        self.store.visible_sources(start, count)
+    }
+
+    pub(crate) fn set_device_scope(&mut self, device: Option<&str>) -> io::Result<()> {
+        self.store.set_device_scope(device)?;
+        self.clear_log_selection();
+        self.follow_latest();
+        self.current_find = 0;
+        self.current_find_visible_index = None;
+        Ok(())
     }
 
     pub fn query_snapshot(&mut self) -> io::Result<crate::LogSnapshot> {

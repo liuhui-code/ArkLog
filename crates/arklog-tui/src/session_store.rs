@@ -25,10 +25,11 @@ pub(crate) struct SessionDirectory(pub(crate) PathBuf);
 pub(crate) struct RawIndexEntry {
     pub offset: u64,
     pub timestamp: Option<i64>,
+    device_slot: u32,
 }
 
 impl RawIndexEntry {
-    pub const SIZE: u64 = 17;
+    pub const SIZE: u64 = 21;
 
     fn write(&self, writer: &mut impl Write) -> io::Result<()> {
         let mut entry = [0; Self::SIZE as usize];
@@ -37,6 +38,7 @@ impl RawIndexEntry {
             entry[8..16].copy_from_slice(&timestamp.to_le_bytes());
             entry[16] = 1;
         }
+        entry[17..].copy_from_slice(&self.device_slot.to_le_bytes());
         writer.write_all(&entry)
     }
 
@@ -46,9 +48,12 @@ impl RawIndexEntry {
         reader.read_exact(&mut timestamp)?;
         let mut present = [0; 1];
         reader.read_exact(&mut present)?;
+        let mut device_slot = [0; 4];
+        reader.read_exact(&mut device_slot)?;
         Ok(Self {
             offset,
             timestamp: (present[0] == 1).then_some(i64::from_le_bytes(timestamp)),
+            device_slot: u32::from_le_bytes(device_slot),
         })
     }
 }
@@ -61,7 +66,15 @@ impl Drop for SessionDirectory {
 
 struct QueryRebuild {
     reader: BufReader<File>,
+    raw_index: Option<BufReader<File>>,
+    next_data_offset: u64,
     next_raw: u64,
+}
+
+struct DeviceLogIndex {
+    id: String,
+    writer: BufWriter<File>,
+    count: u64,
 }
 
 pub struct SessionLogStore {
@@ -84,6 +97,8 @@ pub struct SessionLogStore {
     filter_valid: bool,
     find_query: String,
     find: Option<Regex>,
+    devices: Vec<DeviceLogIndex>,
+    device_scope: Option<String>,
     last_rebuild_work: QueryRebuildWork,
     query_rebuild: Option<QueryRebuild>,
 }
@@ -116,6 +131,8 @@ impl SessionLogStore {
             filter_valid: true,
             find_query: String::new(),
             find: None,
+            devices: Vec::new(),
+            device_scope: None,
             last_rebuild_work: QueryRebuildWork::default(),
             query_rebuild: None,
         })
@@ -127,9 +144,57 @@ impl SessionLogStore {
         S: AsRef<str>,
     {
         for line in lines {
-            self.append_line(line.as_ref())?;
+            self.append_line(0, line.as_ref())?;
         }
         Ok(())
+    }
+
+    pub fn append_device_lines<I, S>(&mut self, device_id: &str, lines: I) -> io::Result<()>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut lines = lines.into_iter().peekable();
+        if lines.peek().is_none() {
+            return Ok(());
+        }
+        let slot = match self.device_index(device_id) {
+            Some(index) => u32::try_from(index + 1).map_err(io::Error::other)?,
+            None => {
+                let slot = u32::try_from(self.devices.len() + 1).map_err(io::Error::other)?;
+                let writer = BufWriter::new(File::create_new(self.device_index_path(slot))?);
+                self.devices.push(DeviceLogIndex {
+                    id: device_id.to_owned(),
+                    writer,
+                    count: 0,
+                });
+                slot
+            }
+        };
+        for line in lines {
+            self.append_line(slot, line.as_ref())?;
+        }
+        Ok(())
+    }
+
+    pub fn set_device_scope(&mut self, device_id: Option<&str>) -> io::Result<()> {
+        if self.device_scope.as_deref() != device_id {
+            self.device_scope = device_id.map(str::to_owned);
+            self.last_rebuild_work = QueryRebuildWork::default();
+            self.begin_query_index()?;
+        }
+        Ok(())
+    }
+
+    fn device_at_slot(&self, slot: u32) -> Option<&str> {
+        let index = slot.checked_sub(1)? as usize;
+        self.devices.get(index).map(|device| device.id.as_str())
+    }
+
+    fn device_matches_scope(&self, slot: u32) -> bool {
+        self.device_scope
+            .as_deref()
+            .is_none_or(|scope| self.device_at_slot(slot) == Some(scope))
     }
 
     pub fn query_snapshot(&mut self) -> io::Result<crate::LogSnapshot> {
@@ -139,7 +204,76 @@ impl SessionLogStore {
             index: File::open(self.directory.0.join("raw.idx"))?,
             raw_count: self.raw_count,
             directory: Arc::clone(&self.directory),
+            session_id_override: None,
         })
+    }
+
+    pub fn query_device_snapshot(&mut self, device_id: &str) -> io::Result<crate::LogSnapshot> {
+        self.open_device_snapshot(device_id, 0, None)
+    }
+
+    pub fn query_device_snapshot_from(
+        &mut self,
+        device_id: &str,
+        start: u64,
+        session_id: String,
+    ) -> io::Result<crate::LogSnapshot> {
+        self.open_device_snapshot(device_id, start, Some(session_id))
+    }
+
+    fn open_device_snapshot(
+        &mut self,
+        device_id: &str,
+        start: u64,
+        session_id_override: Option<String>,
+    ) -> io::Result<crate::LogSnapshot> {
+        self.data_writer
+            .as_mut()
+            .expect("raw data writer")
+            .flush()?;
+        let (mut index, count) = if let Some(index) = self.device_index(device_id) {
+            let path = self.device_index_path((index + 1) as u32);
+            let device = &mut self.devices[index];
+            device.writer.flush()?;
+            (File::open(path)?, device.count)
+        } else {
+            (File::open(self.directory.0.join("raw.idx"))?, 0)
+        };
+        let start = start.min(count);
+        index.seek(SeekFrom::Start(start * RawIndexEntry::SIZE))?;
+        Ok(crate::LogSnapshot {
+            data: File::open(self.directory.0.join("raw.log"))?,
+            index,
+            raw_count: count - start,
+            directory: Arc::clone(&self.directory),
+            session_id_override,
+        })
+    }
+
+    pub fn has_device(&self, device_id: &str) -> bool {
+        self.device_index(device_id).is_some()
+    }
+
+    pub fn device_ids(&self) -> Vec<String> {
+        self.devices
+            .iter()
+            .map(|device| device.id.clone())
+            .collect()
+    }
+
+    pub fn device_raw_count(&self, device_id: &str) -> u64 {
+        self.device_index(device_id)
+            .map_or(0, |index| self.devices[index].count)
+    }
+
+    fn device_index(&self, device_id: &str) -> Option<usize> {
+        self.devices
+            .iter()
+            .position(|device| device.id == device_id)
+    }
+
+    fn device_index_path(&self, slot: u32) -> PathBuf {
+        self.directory.0.join(format!("device-{slot}.idx"))
     }
 
     pub fn raw_count(&self) -> u64 {
@@ -284,6 +418,29 @@ impl SessionLogStore {
         Ok(lines)
     }
 
+    pub fn visible_device_at(&mut self, index: u64) -> io::Result<Option<String>> {
+        Ok(self.visible_sources(index, 1)?.pop().flatten())
+    }
+
+    pub fn visible_sources(&mut self, start: u64, limit: usize) -> io::Result<Vec<Option<String>>> {
+        self.flush()?;
+        let available = self.visible_count.saturating_sub(start).min(limit as u64) as usize;
+        let mut sources = Vec::with_capacity(available);
+        for visible_index in start..start + available as u64 {
+            let raw_index = read_u64(
+                self.visible_index_reader
+                    .as_mut()
+                    .expect("visible index reader"),
+                visible_index * 8,
+            )?;
+            let reader = self.raw_index_reader.as_mut().expect("raw index reader");
+            reader.seek(SeekFrom::Start(raw_index * RawIndexEntry::SIZE))?;
+            let entry = RawIndexEntry::read(reader)?;
+            sources.push(self.device_at_slot(entry.device_slot).map(str::to_owned));
+        }
+        Ok(sources)
+    }
+
     pub fn clear(&mut self) -> io::Result<()> {
         let mut replacement = Self::new()?;
         replacement.filter = self.filter.clone();
@@ -292,6 +449,7 @@ impl SessionLogStore {
         replacement.filter_valid = self.filter_valid;
         replacement.find_query.clone_from(&self.find_query);
         replacement.find.clone_from(&self.find);
+        replacement.device_scope.clone_from(&self.device_scope);
         let old_session = std::mem::replace(self, replacement);
         drop(old_session);
         Ok(())
@@ -302,12 +460,18 @@ impl SessionLogStore {
             + self.directory.0.to_string_lossy().len()
             + self.find_query.capacity()
             + self.filter_query.capacity()
+            + self.device_scope.as_ref().map_or(0, String::capacity)
+            + self.devices.capacity() * std::mem::size_of::<DeviceLogIndex>()
+            + self
+                .devices
+                .iter()
+                .map(|device| device.id.capacity() + device.writer.capacity())
+                .sum::<usize>()
             + self.filter.as_ref().map_or(0, |_| REGEX_COMPILED_LIMIT)
             + self.find.as_ref().map_or(0, |_| FIND_COMPILED_LIMIT)
-            + self
-                .query_rebuild
-                .as_ref()
-                .map_or(0, |scan| scan.reader.capacity())
+            + self.query_rebuild.as_ref().map_or(0, |scan| {
+                scan.reader.capacity() + scan.raw_index.as_ref().map_or(0, BufReader::capacity)
+            })
             + self.data_writer.as_ref().map_or(0, BufWriter::capacity)
             + self
                 .raw_index_writer
@@ -323,17 +487,25 @@ impl SessionLogStore {
                 .map_or(0, BufWriter::capacity)
     }
 
-    fn append_line(&mut self, line: &str) -> io::Result<()> {
+    fn append_line(&mut self, device_slot: u32, line: &str) -> io::Result<()> {
         let data_offset = self.data_bytes;
         let data = self.data_writer.as_mut().expect("raw data writer");
         data.write_all(&(line.len() as u64).to_le_bytes())?;
         data.write_all(line.as_bytes())?;
-        RawIndexEntry {
+        let entry = RawIndexEntry {
             offset: data_offset,
             timestamp: crate::agent_query::log_time(line),
+            device_slot,
+        };
+        entry.write(self.raw_index_writer.as_mut().expect("raw index writer"))?;
+        if let Some(device) = device_slot
+            .checked_sub(1)
+            .map(|index| &mut self.devices[index as usize])
+        {
+            entry.write(&mut device.writer)?;
+            device.count += 1;
         }
-        .write(self.raw_index_writer.as_mut().expect("raw index writer"))?;
-        if self.query_rebuild.is_none() {
+        if self.query_rebuild.is_none() && self.device_matches_scope(device_slot) {
             self.index_line(self.raw_count, line)?;
         }
         self.data_bytes += 8 + line.len() as u64;
@@ -365,12 +537,21 @@ impl SessionLogStore {
     fn begin_query_index(&mut self) -> io::Result<()> {
         self.query_rebuild = None;
         self.clear_visible_index()?;
-        if self.raw_count > 0 {
+        if self.raw_count > 0 && self.filter_valid {
             self.query_rebuild = Some(QueryRebuild {
                 reader: BufReader::with_capacity(
                     64 * 1024,
                     File::open(self.directory.0.join("raw.log"))?,
                 ),
+                raw_index: if self.device_scope.is_some() {
+                    Some(BufReader::with_capacity(
+                        64 * 1024,
+                        File::open(self.directory.0.join("raw.idx"))?,
+                    ))
+                } else {
+                    None
+                },
+                next_data_offset: 0,
                 next_raw: 0,
             });
         }
@@ -391,12 +572,30 @@ impl SessionLogStore {
         let mut processed = 0;
         let result: io::Result<()> = (|| {
             self.data_writer.as_mut().expect("raw writer").flush()?;
+            if scan.raw_index.is_some() {
+                self.raw_index_writer
+                    .as_mut()
+                    .expect("raw index writer")
+                    .flush()?;
+            }
             while scan.next_raw < self.raw_count
                 && processed < max_records
                 && started.elapsed() < budget
             {
-                let line = read_next_record(&mut scan.reader)?;
-                self.index_line(scan.next_raw, &line)?;
+                if let Some(index) = &mut scan.raw_index {
+                    let entry = RawIndexEntry::read(index)?;
+                    if self.device_matches_scope(entry.device_slot) {
+                        if entry.offset != scan.next_data_offset {
+                            scan.reader.seek(SeekFrom::Start(entry.offset))?;
+                        }
+                        let line = read_next_record(&mut scan.reader)?;
+                        scan.next_data_offset = entry.offset + 8 + line.len() as u64;
+                        self.index_line(scan.next_raw, &line)?;
+                    }
+                } else {
+                    let line = read_next_record(&mut scan.reader)?;
+                    self.index_line(scan.next_raw, &line)?;
+                }
                 scan.next_raw += 1;
                 processed += 1;
             }
@@ -520,6 +719,7 @@ impl SessionLogStore {
 impl Drop for SessionLogStore {
     fn drop(&mut self) {
         drop(self.query_rebuild.take());
+        self.devices.clear();
         drop(self.data_writer.take());
         drop(self.data_reader.take());
         drop(self.raw_index_writer.take());

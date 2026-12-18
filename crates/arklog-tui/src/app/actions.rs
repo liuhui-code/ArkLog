@@ -15,7 +15,11 @@ impl TerminalApp {
             && self.controller.state().tab() == LogTab::FaultLog
         {
             self.fault_scroll = 0;
-            self.controller.request_fault_log_refresh()
+            if self.fault_requires_panel() {
+                Ok(())
+            } else {
+                self.controller.request_fault_log_refresh()
+            }
         } else {
             self.controller.request_device_refresh()
         };

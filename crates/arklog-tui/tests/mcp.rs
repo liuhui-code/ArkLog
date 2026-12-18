@@ -40,7 +40,13 @@ fn stdio_negotiates_mcp_and_advertises_read_only_query_tools() {
     let query_schema = &tools[1]["inputSchema"];
     assert_eq!(query_schema["required"], json!(["start", "end"]));
     assert_eq!(query_schema["additionalProperties"], false);
-    assert_eq!(query_schema["properties"].as_object().unwrap().len(), 2);
+    assert_eq!(query_schema["properties"].as_object().unwrap().len(), 3);
+    for tool in tools {
+        assert_eq!(
+            tool["inputSchema"]["properties"]["device_id"]["type"],
+            "string"
+        );
+    }
     for bound in ["start", "end"] {
         assert_eq!(
             tools[1]["inputSchema"]["properties"][bound]["type"],

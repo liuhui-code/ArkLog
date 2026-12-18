@@ -94,6 +94,7 @@ pub struct LogSnapshot {
     pub(crate) index: File,
     pub(crate) raw_count: u64,
     pub(crate) directory: Arc<SessionDirectory>,
+    pub(crate) session_id_override: Option<String>,
 }
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -102,6 +103,9 @@ fn invalid(message: impl Into<String>) -> io::Error {
 
 impl LogSnapshot {
     pub fn session_id(&self) -> String {
+        if let Some(id) = &self.session_id_override {
+            return id.clone();
+        }
         self.directory
             .0
             .file_name()
@@ -115,6 +119,32 @@ impl LogSnapshot {
     }
 
     pub fn query(self, query: &LogQuery) -> io::Result<LogQueryResult> {
+        let mut matches = Vec::new();
+        self.visit_range(query, |timestamp, record| {
+            matches.push((timestamp, record));
+            Ok(())
+        })?;
+        matches.sort_unstable_by_key(|(time, record)| (Reverse(*time), record.index));
+        Ok(LogQueryResult {
+            session_id: self.session_id(),
+            raw_count: self.raw_count,
+            records: matches.into_iter().map(|(_, record)| record).collect(),
+        })
+    }
+
+    pub fn query_in_capture_order(
+        self,
+        query: &LogQuery,
+        mut emit: impl FnMut(LogRecord) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.visit_range(query, |_, record| emit(record))
+    }
+
+    fn visit_range(
+        &self,
+        query: &LogQuery,
+        mut emit: impl FnMut(i64, LogRecord) -> io::Result<()>,
+    ) -> io::Result<()> {
         if query.start > query.end {
             return Err(invalid("start must be <= end"));
         }
@@ -122,8 +152,6 @@ impl LogSnapshot {
         let mut index = BufReader::new(&self.index);
         let mut data = BufReader::new(&self.data);
         let mut next_offset = 0;
-        let mut matches = Vec::new();
-
         for ordinal in 0..self.raw_count {
             let entry = RawIndexEntry::read(&mut index)?;
             let Some(timestamp) = entry.timestamp.filter(|time| range.contains(time)) else {
@@ -134,20 +162,15 @@ impl LogSnapshot {
             }
             let text = read_next_record(&mut data)?;
             next_offset = entry.offset + 8 + text.len() as u64;
-            matches.push((
+            emit(
                 timestamp,
                 LogRecord {
                     index: ordinal,
                     text,
                 },
-            ));
+            )?;
         }
-        matches.sort_unstable_by_key(|(time, record)| (Reverse(*time), record.index));
-        Ok(LogQueryResult {
-            session_id: self.session_id(),
-            raw_count: self.raw_count,
-            records: matches.into_iter().map(|(_, record)| record).collect(),
-        })
+        Ok(())
     }
 
     pub fn has_logs(self, query: &LogExistsQuery) -> io::Result<bool> {
@@ -161,13 +184,19 @@ impl LogSnapshot {
             .build()
             .map_err(|error| invalid(error.to_string()))?;
         let deadline = Instant::now() + Duration::from_secs(5);
+        let mut raw_index = BufReader::new(&self.index);
         let mut data = BufReader::new(&self.data);
+        let mut next_offset = 0;
         for index in 0..self.raw_count {
             if Instant::now() >= deadline {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     "existence scan timed out; result is unknown",
                 ));
+            }
+            let entry = RawIndexEntry::read(&mut raw_index)?;
+            if entry.offset != next_offset {
+                data.seek(SeekFrom::Start(entry.offset))?;
             }
             let length = read_next_u64(&mut data)?;
             if length > 1024 * 1024 {
@@ -176,9 +205,10 @@ impl LogSnapshot {
                 )));
             }
             let text = read_record_body(&mut data, length)?;
+            next_offset = entry.offset + 8 + length;
             let after_bound = query
                 .after
-                .is_none_or(|after| log_time(&text).is_some_and(|time| time > after));
+                .is_none_or(|after| entry.timestamp.is_some_and(|time| time > after));
             if after_bound && regex.is_match(&text) {
                 return Ok(true);
             }
@@ -187,7 +217,7 @@ impl LogSnapshot {
     }
 }
 
-pub(crate) fn log_time(text: &str) -> Option<i64> {
+pub fn log_time(text: &str) -> Option<i64> {
     parse_epoch_millis(text.split_whitespace().next()?)
 }
 
