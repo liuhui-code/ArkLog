@@ -230,9 +230,27 @@ fn run_cli(command: cli_args::Command) -> io::Result<()> {
         Command::Logs { jsonl } => {
             cli_capture::run(hdc_executable(), configured_mcp_port()?, jsonl)
         }
-        Command::Query { device, start, end } => {
+        Command::Query {
+            device,
+            start,
+            end,
+            limit,
+            cursor,
+        } => {
             let port = configured_mcp_port()?.unwrap_or(DEFAULT_MCP_PORT);
-            arklog::query_device(port, &device, &start, &end, io::stdout().lock())
+            let next = arklog::query_device_page(
+                port,
+                &device,
+                &start,
+                &end,
+                limit,
+                cursor.as_deref(),
+                io::stdout().lock(),
+            )?;
+            if let Some(cursor) = next {
+                eprintln!("next_cursor={cursor}");
+            }
+            Ok(())
         }
         Command::Help(_) => unreachable!("Help is handled before command execution"),
     }

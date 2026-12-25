@@ -4,8 +4,9 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
     text::Line,
-    widgets::{Block, BorderType},
+    widgets::{Block, BorderType, Padding},
 };
+use unicode_width::UnicodeWidthStr;
 
 const BASE: Color = Color::Rgb(30, 30, 46);
 const TEXT: Color = Color::Rgb(205, 214, 244);
@@ -23,22 +24,27 @@ pub(crate) const MIN_TERMINAL_WIDTH: u16 = 72;
 pub(crate) const MIN_TERMINAL_HEIGHT: u16 = 16;
 pub(crate) const TOP_CONTROLS_HEIGHT: u16 = 3;
 pub(crate) const NARROW_CONTROLS_BREAKPOINT: u16 = 96;
-pub(crate) const EDITING_DEVICE_WIDTH: u16 = 16;
-pub(crate) const NARROW_EMPTY_DEVICE_WIDTH: u16 = 32;
 pub(crate) const NARROW_DEVICE_WIDTH: u16 = 16;
-pub(crate) const NARROW_STREAM_STATUS_WIDTH: u16 = 16;
-pub(crate) const EMPTY_DEVICE_WIDTH: u16 = 50;
-pub(crate) const CONNECTED_DEVICE_WIDTH: u16 = 18;
+pub(crate) const NARROW_RUNTIME_STATUS_WIDTH: u16 = 16;
+pub(crate) const DEVICE_WIDTH: u16 = 18;
 pub(crate) const LOG_TABS_WIDTH: u16 = 24;
-pub(crate) const CONNECTED_STREAM_STATUS_WIDTH: u16 = 29;
-pub(crate) const CONNECTION_STATUS_WIDTH: u16 = 16;
-pub(crate) const HIDDEN_STREAM_WIDTH: u16 = 0;
+pub(crate) const RUNTIME_STATUS_WIDTH: u16 = 29;
+pub(crate) const COMPACT_HILOG_SCROLL_STATUS_WIDTH: u16 = 18;
+pub(crate) const HILOG_SCROLL_STATUS_WIDTH: u16 = 34;
+pub(crate) const HILOG_WRAP_STATUS_WIDTH: u16 = 9;
+pub(crate) const COMPACT_HILOG_COUNT_WIDTH: u16 = 19;
+pub(crate) const HILOG_COUNT_WIDTH: u16 = 24;
+pub(crate) const HILOG_FIND_STATUS_WIDTH: u16 = 16;
+pub(crate) const HILOG_INDEXING_WIDTH: u16 = 10;
+pub(crate) const HILOG_DECORATION_WIDTH: u16 = 12;
 pub(crate) const FAULT_LIST_PERCENT: u16 = 32;
 pub(crate) const DEVICE_LABEL_COLUMN_WIDTH: usize = 28;
 pub(crate) const DEVICE_STATUS_COLUMN_WIDTH: usize = 13;
+pub(crate) const DEVICE_LIST_COLUMN_GAP: usize = 2;
 pub(crate) const DEVICE_FIELD_GAP: &str = "  ";
 pub(crate) const LOG_SOURCE_SEPARATOR: &str = "│ ";
 pub(crate) const LOG_SOURCE_SEPARATOR_WIDTH: u16 = 2;
+pub(crate) const HILOG_BODY_LEFT_INSET: u16 = 2;
 const NARROW_LOG_SOURCE_WIDTH: u16 = 12;
 const WIDE_LOG_SOURCE_WIDTH: u16 = 24;
 pub(crate) const SELECTED_ROW_MARKER: &str = "▶ ";
@@ -60,6 +66,7 @@ const PANEL_VERTICAL_BORDER_CELLS: u16 = 2;
 const MIN_PANEL_CONTENT_ROWS: u16 = 1;
 const PANEL_HORIZONTAL_BORDER_CELLS: u16 = 2;
 const PANEL_CONTENT_OFFSET: u16 = 1;
+const PANEL_LABEL_INSET: &str = " ";
 const INPUT_CURSOR_RESERVE: usize = 1;
 
 #[derive(Clone, Copy)]
@@ -91,11 +98,30 @@ pub(crate) fn panel<'a>(title: impl Into<Line<'a>>) -> Block<'a> {
     Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(BORDER))
-        .title(
-            title
-                .into()
-                .style(Style::new().fg(SUBTEXT).add_modifier(Modifier::BOLD)),
-        )
+        .title(panel_title(title))
+}
+
+pub(crate) fn panel_title<'a>(title: impl Into<Line<'a>>) -> Line<'a> {
+    title
+        .into()
+        .style(Style::new().fg(SUBTEXT).add_modifier(Modifier::BOLD))
+}
+
+pub(crate) fn panel_top_border(area: Rect) -> Rect {
+    Rect::new(
+        area.x + PANEL_CONTENT_OFFSET,
+        area.y,
+        area.width.saturating_sub(PANEL_HORIZONTAL_BORDER_CELLS),
+        1,
+    )
+}
+
+pub(crate) fn padded_panel_label(text: &str) -> String {
+    format!("{PANEL_LABEL_INSET}{text}{PANEL_LABEL_INSET}")
+}
+
+pub(crate) fn padded_panel_label_width(text: &str) -> usize {
+    text.width() + 2 * PANEL_LABEL_INSET.len()
 }
 
 pub(crate) fn text(tone: Tone) -> Style {
@@ -158,6 +184,10 @@ pub(crate) fn panel_content_width(width: u16) -> usize {
 
 pub(crate) fn panel_content_area(area: Rect) -> Rect {
     panel("").inner(area)
+}
+
+pub(crate) fn hilog_body_padding() -> Padding {
+    Padding::left(HILOG_BODY_LEFT_INSET)
 }
 
 pub(crate) fn log_source_column_width(terminal_width: u16) -> u16 {
@@ -233,6 +263,3 @@ pub(crate) fn input_selection(tone: Tone) -> Style {
 pub(crate) fn input_suggestion() -> Style {
     text(Tone::Muted)
 }
-pub const DECORATION_PENDING: &str = " · DECORATING";
-pub const INDEXING: &str = " · INDEXING";
-pub const DECORATION_DEFERRED: &str = " · DECORATION DEFERRED (WINDOW LIMIT)";

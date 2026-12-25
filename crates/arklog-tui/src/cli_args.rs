@@ -33,11 +33,17 @@ Each record identifies its source device. Press Ctrl+C to stop the group.
   -h, --help  Print help";
 
 const QUERY_HELP: &str = "\
-Usage: arklog query --device <ID> --start <TIME> --end <TIME>
+Usage: arklog query --device <ID> --start <TIME> --end <TIME> [--limit <N>] [--cursor <TOKEN>]
 
 Read one device's captured HiLog from a running ArkLog session as JSONL.
 Run arklog devices for device IDs. TIME accepts Unix milliseconds or a
 calendar date/time (including RFC 3339). Both bounds are inclusive.
+Pages are sorted newest first. Logs with the same timestamp retain capture order.
+
+  --limit     Records per page, defaults to 100 (range 1–1000)
+  --cursor    Continue with the next_cursor value printed to stderr
+              using the same device and time range
+
 Set ARKLOG_MCP_PORT on the collector to enable local queries, and use the
 same port on the client. The client defaults to 38765.
 
@@ -56,6 +62,8 @@ pub(crate) enum Command {
         device: String,
         start: String,
         end: String,
+        limit: usize,
+        cursor: Option<String>,
     },
 }
 
@@ -99,12 +107,16 @@ fn parse_query(args: &[String]) -> Result<Command, String> {
     let mut device = None;
     let mut start = None;
     let mut end = None;
+    let mut limit = None;
+    let mut cursor = None;
     let mut pairs = args.chunks_exact(2);
     for pair in &mut pairs {
         let target = match pair[0].as_str() {
             "--device" => &mut device,
             "--start" => &mut start,
             "--end" => &mut end,
+            "--limit" => &mut limit,
+            "--cursor" => &mut cursor,
             flag => return Err(format!("Unknown option {flag}. Run arklog query --help.")),
         };
         if target.is_some() || pair[1].trim().is_empty() || pair[1].starts_with("--") {
@@ -115,8 +127,27 @@ fn parse_query(args: &[String]) -> Result<Command, String> {
         }
         *target = Some(pair[1].clone());
     }
-    match (device, start, end, pairs.remainder()) {
-        (Some(device), Some(start), Some(end), []) => Ok(Command::Query { device, start, end }),
-        _ => Err("Use --device, --start and --end once each. Run arklog query --help.".into()),
-    }
+    let (Some(device), Some(start), Some(end), []) = (device, start, end, pairs.remainder()) else {
+        return Err("Use --device, --start and --end once each. Run arklog query --help.".into());
+    };
+    let limit = match limit {
+        None => arklog::DEFAULT_CLI_QUERY_PAGE_SIZE,
+        Some(value) => value
+            .parse::<usize>()
+            .ok()
+            .filter(|limit| (1..=arklog::MAX_CLI_QUERY_PAGE_SIZE).contains(limit))
+            .ok_or_else(|| {
+                format!(
+                    "--limit must be an integer from 1 to {}. Run arklog query --help.",
+                    arklog::MAX_CLI_QUERY_PAGE_SIZE
+                )
+            })?,
+    };
+    Ok(Command::Query {
+        device,
+        start,
+        end,
+        limit,
+        cursor,
+    })
 }

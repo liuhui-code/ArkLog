@@ -2,6 +2,7 @@ mod action_status;
 mod agent_query;
 mod background_job;
 mod capture;
+mod cli_query_page;
 mod controller;
 mod decorations;
 mod execution_log;
@@ -27,6 +28,7 @@ pub use agent_query::{
     log_time as log_timestamp_ms, LogExistsQuery, LogQuery, LogQueryResult, LogRecord, LogSnapshot,
 };
 pub use capture::CaptureGroup;
+pub use cli_query_page::{DEFAULT_CLI_QUERY_PAGE_SIZE, MAX_CLI_QUERY_PAGE_SIZE};
 pub use controller::ArkLogController;
 pub use decorations::{DecorationCache, DecorationViewport, LogDecorations, WindowDecorations};
 pub use execution_log::{ExecutionLog, RuntimeDiagnostics, EXECUTION_LOG_MAX_BYTES};
@@ -38,7 +40,7 @@ pub use live_schedule::{
     LiveSchedule, DECORATION_BUDGET, LIVE_BATCH_LIMIT, LIVE_WORK_BUDGET, QUERY_SCAN_BUDGET,
     QUERY_SCAN_RECORDS,
 };
-pub use mcp::{query_device, serve_mcp, DEFAULT_MCP_PORT};
+pub use mcp::{query_device, query_device_page, serve_mcp, DEFAULT_MCP_PORT};
 pub use mcp_runtime::McpRuntime;
 pub use memory::{run_memory_probe, MemoryProbe, MEMORY_BUDGET_BYTES};
 pub use query_history::QueryHistory;

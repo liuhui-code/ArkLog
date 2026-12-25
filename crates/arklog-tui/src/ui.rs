@@ -8,14 +8,16 @@ use ratatui::{
 use regex::Regex;
 
 use crate::{
-    log_geometry::display_width, theme, LogSelection, LogTab, StreamAction, StreamState,
-    TextInputView,
+    log_geometry::{display_width, horizontal_slice},
+    theme, LogSelection, LogTab, StreamAction, StreamState, TextInputView,
 };
 
 mod header;
+mod hilog_status;
 mod log_lines;
 use crate::{DecorationCache, DecorationViewport, WindowDecorations};
 use header::render_header;
+use hilog_status::render_hilog_status;
 use log_lines::styled_decorated_lines;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,8 +104,12 @@ pub fn app_layout(area: Rect) -> AppLayoutGeometry {
 
 pub fn app_layout_with_sources(area: Rect, show_sources: bool) -> AppLayoutGeometry {
     let mut layout = app_layout(area);
-    if show_sources && !layout.log_content.is_empty() {
-        let width = theme::log_source_column_width(area.width);
+    if !layout.log_content.is_empty() {
+        let width = if show_sources {
+            theme::log_source_column_width(area.width)
+        } else {
+            theme::HILOG_BODY_LEFT_INSET
+        };
         layout.log_content.x += width;
         layout.log_content.width -= width;
         layout.log_content_width = usize::from(layout.log_content.width);
@@ -212,18 +218,13 @@ fn render_devices(frame: &mut Frame, area: Rect, view: &AppView<'_>) {
                     theme::text(theme::Tone::Info),
                 ),
                 Span::styled(
-                    format!(
-                        "{:<width$}",
-                        device.label,
-                        width = theme::DEVICE_LABEL_COLUMN_WIDTH
-                    ),
+                    device_column(&device.label, theme::DEVICE_LABEL_COLUMN_WIDTH),
                     theme::emphasized_text(),
                 ),
                 Span::styled(
-                    format!(
-                        "{:<width$}",
-                        device.status.to_ascii_uppercase(),
-                        width = theme::DEVICE_STATUS_COLUMN_WIDTH
+                    device_column(
+                        &device.status.to_ascii_uppercase(),
+                        theme::DEVICE_STATUS_COLUMN_WIDTH,
                     ),
                     theme::connection_status(&device.status),
                 ),
@@ -239,6 +240,21 @@ fn render_devices(frame: &mut Frame, area: Rect, view: &AppView<'_>) {
         ))),
         area,
     );
+}
+
+fn device_column(value: &str, width: usize) -> String {
+    let visible = horizontal_slice(value, 0, width - theme::DEVICE_LIST_COLUMN_GAP);
+    let mut column: String = visible
+        .graphemes
+        .into_iter()
+        .map(|grapheme| grapheme.text)
+        .collect();
+    if visible.hidden_right {
+        column.push_str(theme::RIGHT_OVERFLOW_MARKER);
+    }
+    let padding = width.saturating_sub(display_width(&column) as usize);
+    column.push_str(&" ".repeat(padding));
+    column
 }
 
 fn render_hilog(
@@ -277,43 +293,22 @@ fn render_hilog(
             break;
         }
     }
-    let mode = if view.following_latest {
-        "FOLLOWING LATEST"
-    } else {
-        "SCROLL PAUSED · Ctrl+G TO LATEST"
-    };
-    let wrap = if view.soft_wrap { " · WRAP ON" } else { "" };
-    let panel_title = panels
-        .map(|_| {
-            let device = view.device_id.unwrap_or("All");
-            let width = theme::log_source_column_width(frame.area().width);
-            if let Some(alias) = source_alias(device, view.devices, width) {
-                format!("{alias} · {device} · ")
-            } else {
-                format!("{device} · ")
-            }
-        })
-        .unwrap_or_default();
-    let title = format!(
-        " {panel_title}{mode}{wrap}{}{} · {} / {} VISIBLE · FIND {}/{} ",
-        if decorations.indexing {
-            theme::INDEXING
+    let mut panel = theme::panel("");
+    if let Some(panels) = panels {
+        if panels.sources.is_none() {
+            panel = panel.padding(theme::hilog_body_padding());
+        }
+        let device = view.device_id.unwrap_or("All");
+        let width = theme::log_source_column_width(frame.area().width);
+        let title = if let Some(alias) = source_alias(device, view.devices, width) {
+            theme::padded_panel_label(&format!("{alias} · {device}"))
         } else {
-            ""
-        },
-        if decorations.deferred {
-            theme::DECORATION_DEFERRED
-        } else if decorations.pending {
-            theme::DECORATION_PENDING
-        } else {
-            ""
-        },
-        view.visible_count,
-        view.raw_count,
-        view.find_status.0,
-        view.find_status.1
-    );
-    frame.render_widget(Paragraph::new(lines).block(theme::panel(title)), area);
+            theme::padded_panel_label(device)
+        };
+        panel = panel.title_bottom(theme::panel_title(title));
+    }
+    frame.render_widget(Paragraph::new(lines).block(panel), area);
+    render_hilog_status(frame, area, view, decorations);
 }
 
 fn source_alias(id: &str, devices: &[DeviceLogDevice], width: u16) -> Option<String> {

@@ -1,4 +1,9 @@
-use arklog::{render_app, AppView, InputMode, LogTab, OverlayMode, StreamState, TextInput};
+use arklog::{
+    app_layout, app_layout_with_sources, render_app, render_app_with_device_panels, AppView,
+    DecorationCache, DecorationViewport, DevicePanelView, InputMode, LogTab, OverlayMode,
+    StreamState, TextInput, WindowDecorations,
+};
+use arklog_core::DeviceLogDevice;
 use ratatui::{backend::TestBackend, Terminal};
 
 fn disconnected_view<'a>(input: &'a TextInput, stream: &'a StreamState) -> AppView<'a> {
@@ -35,6 +40,15 @@ fn disconnected_view<'a>(input: &'a TextInput, stream: &'a StreamState) -> AppVi
         selected_fault: 0,
         fault_scroll: 0,
     }
+}
+
+fn three_devices() -> [DeviceLogDevice; 3] {
+    [("A", "online"), ("B", "offline"), ("C", "offline")].map(|(id, status)| DeviceLogDevice {
+        id: id.to_owned(),
+        label: id.to_owned(),
+        status: status.to_owned(),
+        detail: String::new(),
+    })
 }
 
 #[test]
@@ -113,15 +127,14 @@ fn unselected_connection_states_remain_visible_without_duplicate_error_panels() 
                     1,
                     "{width} {status}: {header}"
                 );
-                let expected = if status == "SDK failed"
+                if status == "SDK failed"
                     && mode == InputMode::Normal
                     && overlay == OverlayMode::None
                 {
-                    "SDK failed"
+                    assert!(header.contains("SDK failed"), "{width} {status}: {header}");
                 } else {
-                    summary
-                };
-                assert!(right.contains(expected), "{width} {status}: {header}");
+                    assert!(right.contains(summary), "{width} {status}: {header}");
+                }
                 if mode != InputMode::Normal {
                     assert!(header.contains("needle"), "{header}");
                 }
@@ -155,6 +168,93 @@ fn connected_stream_stays_live_with_a_readable_filter_at_layout_boundaries() {
 }
 
 #[test]
+fn live_device_panels_keep_the_filter_visible_during_a_discovery_timeout() {
+    let devices = three_devices();
+    let input = TextInput::new("");
+    let decorations = WindowDecorations::default();
+    let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+
+    for (connection, stale) in [
+        ("Devices ready", false),
+        ("Command timed out after 3000 ms: hdc", true),
+        ("Devices ready", false),
+    ] {
+        terminal
+            .draw(|frame| {
+                let mut view = disconnected_view(&input, &StreamState::Streaming);
+                view.devices = &devices;
+                view.connection_status = connection;
+                render_app_with_device_panels(
+                    frame,
+                    view,
+                    &decorations,
+                    DevicePanelView {
+                        active_streams: 1,
+                        sources: None,
+                    },
+                );
+            })
+            .unwrap();
+
+        let rendered = terminal.backend().to_string();
+        assert!(rendered.contains("LIVE 1/3"), "{rendered}");
+        assert!(rendered.contains("level:WARN"), "{rendered}");
+        assert!(!rendered.contains("3000 ms"), "{rendered}");
+        assert_eq!(rendered.contains("HDC STALE"), stale, "{rendered}");
+    }
+}
+
+#[test]
+fn device_panel_stream_status_uses_fixed_width_text_across_redraws() {
+    let devices = three_devices();
+    let input = TextInput::new("");
+    let decorations = WindowDecorations::default();
+
+    for width in [72, 96, 120] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
+        for (stream, active, connection, expected) in [
+            (StreamState::Starting, 0, "Devices ready", "STARTING"),
+            (StreamState::Streaming, 1, "Devices ready", "LIVE 1/3"),
+            (StreamState::Streaming, 1, "Refreshing devices", "LIVE 1/3"),
+            (StreamState::Stopping, 0, "Devices ready", "STOPPING"),
+            (StreamState::Stopped, 0, "Devices ready", "STOPPED"),
+            (StreamState::Streaming, 1, "Devices ready", "LIVE 1/3"),
+        ] {
+            terminal
+                .draw(|frame| {
+                    let mut view = disconnected_view(&input, &stream);
+                    view.devices = &devices;
+                    view.connection_status = connection;
+                    render_app_with_device_panels(
+                        frame,
+                        view,
+                        &decorations,
+                        DevicePanelView {
+                            active_streams: active,
+                            sources: None,
+                        },
+                    );
+                })
+                .unwrap();
+
+            let buffer = terminal.backend().buffer();
+            let row = (0..width)
+                .map(|x| buffer[(x, 1)].symbol())
+                .collect::<String>();
+            // The status must use the same display-cell widths in Western and CJK terminals.
+            let status = row.rsplit('│').nth(1).unwrap();
+            assert_eq!(status.trim(), expected, "{row}");
+            let left_space = status.len() - status.trim_start().len();
+            let right_space = status.len() - status.trim_end().len();
+            assert!(
+                left_space.abs_diff(right_space) <= 1,
+                "width={width}: {row}"
+            );
+        }
+    }
+}
+
+#[test]
 fn connection_summary_does_not_leave_a_clipped_start_hint_in_the_device_label() {
     for width in [72, 80, 120] {
         let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
@@ -171,6 +271,395 @@ fn connection_summary_does_not_leave_a_clipped_start_hint_in_the_device_label() 
         assert!(content.contains("NO DEVICES"), "{content}");
         assert!(content.contains("START QUEUED"), "{content}");
         assert!(!content.contains("No devices ·"), "{content}");
+    }
+}
+
+#[test]
+fn all_devices_label_is_centered_in_wide_and_compact_headers() {
+    let devices = three_devices();
+    let input = TextInput::new("");
+    for width in [72, 120] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
+        terminal
+            .draw(|frame| {
+                let mut view = disconnected_view(&input, &StreamState::Streaming);
+                view.devices = &devices;
+                render_app_with_device_panels(
+                    frame,
+                    view,
+                    &WindowDecorations::default(),
+                    DevicePanelView {
+                        active_streams: 1,
+                        sources: None,
+                    },
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let device = (1..width)
+            .map(|x| buffer[(x, 1)].symbol())
+            .take_while(|symbol| *symbol != "│")
+            .collect::<String>();
+        assert_eq!(device.trim(), "All");
+        let left_space = device.len() - device.trim_start().len();
+        let right_space = device.len() - device.trim_end().len();
+        assert!(
+            left_space.abs_diff(right_space) <= 1,
+            "width={width}: |{device}|"
+        );
+    }
+}
+
+#[test]
+fn single_device_logs_begin_after_two_cells_of_padding() {
+    let devices = three_devices();
+    let input = TextInput::new("");
+    let mut terminal = Terminal::new(TestBackend::new(120, 20)).unwrap();
+    terminal
+        .draw(|frame| {
+            let baseline = app_layout(frame.area());
+            let geometry = app_layout_with_sources(frame.area(), false);
+            let first_row = format!(
+                "first{:fill$}last",
+                "",
+                fill = baseline.log_content_width - 2 - 9
+            );
+            let lines = [first_row, "second row".to_owned()];
+            let decorations = DecorationCache::new().prepare(
+                &lines,
+                0,
+                DecorationViewport {
+                    width: geometry.log_content_width,
+                    height: geometry.log_content_height,
+                    horizontal_offset: 0,
+                    soft_wrap: false,
+                    start_cell: 0,
+                },
+            );
+            let mut view = disconnected_view(&input, &StreamState::Streaming);
+            view.device_id = Some("A");
+            view.device_status = "online";
+            view.devices = &devices;
+            view.lines = &lines;
+            render_app_with_device_panels(
+                frame,
+                view,
+                &decorations,
+                DevicePanelView {
+                    active_streams: 1,
+                    sources: None,
+                },
+            );
+        })
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let layout = app_layout_with_sources(buffer.area, false);
+    let row = |y| {
+        (0..buffer.area.width)
+            .map(|x| buffer[(x, y)].symbol())
+            .collect::<String>()
+    };
+    assert!(row(layout.log_content.y).starts_with("│  first"));
+    assert!(row(layout.log_content.y).ends_with("last│"));
+    assert!(row(layout.log_content.y + 1).starts_with("│  second row"));
+    assert_eq!(layout.log_content.x, 3);
+    assert_eq!(layout.log_content_width, 116);
+}
+
+#[test]
+fn header_columns_stay_put_through_query_editing_and_device_discovery() {
+    let devices = three_devices();
+    let input = TextInput::new("needle");
+    let decorations = WindowDecorations::default();
+    let stream = StreamState::Stopped;
+
+    for width in [72, 95, 96, 120] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
+        let mut expected_borders = None;
+        for (mode, connection, selected, panel_view) in [
+            (InputMode::Normal, "Devices ready", true, true),
+            (InputMode::Filter, "Devices ready", true, true),
+            (InputMode::Find, "Refreshing devices", true, true),
+            (InputMode::Normal, "SDK failed", false, false),
+            (InputMode::Normal, "No devices", false, false),
+            (InputMode::Normal, "Devices ready", true, true),
+        ] {
+            terminal
+                .draw(|frame| {
+                    let mut view = disconnected_view(&input, &stream);
+                    view.devices = &devices;
+                    view.device_id = selected.then_some("A");
+                    view.device_status = "online";
+                    view.input_mode = mode;
+                    view.connection_status = connection;
+                    if panel_view {
+                        render_app_with_device_panels(
+                            frame,
+                            view,
+                            &decorations,
+                            DevicePanelView {
+                                active_streams: 0,
+                                sources: None,
+                            },
+                        );
+                    } else {
+                        render_app(frame, view);
+                    }
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let borders = (0..width)
+                .filter(|&x| buffer[(x, 0)].symbol() == "╭")
+                .collect::<Vec<_>>();
+            assert_eq!(borders.len(), 4, "width={width}, {mode:?}, {connection}");
+            if panel_view {
+                let device_title = (1..borders[1])
+                    .map(|x| buffer[(x, 0)].symbol())
+                    .collect::<String>();
+                assert!(
+                    device_title.contains("PANEL"),
+                    "width={width}: {device_title}"
+                );
+            }
+            assert_eq!(
+                &borders,
+                expected_borders.get_or_insert_with(|| borders.clone()),
+                "width={width}, {mode:?}, {connection}"
+            );
+        }
+    }
+}
+
+#[test]
+fn query_titles_show_complete_labels_at_narrow_widths() {
+    let input = TextInput::new("needle");
+    for width in [72, 80, 95, 96, 120] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
+        for (mode, allowed_titles) in [
+            (
+                InputMode::Filter,
+                [
+                    "REGEX FILTER",
+                    "REGEX FILTER · TAB COMPLETE · ENTER APPLY",
+                    "REGEX FILTER · TAB COMPLETE · ENTER APPLY · ↑/↓ HISTORY",
+                ],
+            ),
+            (
+                InputMode::Find,
+                [
+                    "FIND HILOG",
+                    "FIND IN HILOG · ENTER NEXT",
+                    "FIND IN HILOG · ENTER NEXT · Ctrl+A/C/X/V/Z",
+                ],
+            ),
+        ] {
+            terminal
+                .draw(|frame| {
+                    let mut view = disconnected_view(&input, &StreamState::Stopped);
+                    view.input_mode = mode;
+                    render_app(frame, view);
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let row = (0..width)
+                .map(|x| buffer[(x, 0)].symbol())
+                .collect::<String>();
+            let title = row
+                .split('╭')
+                .nth(3)
+                .unwrap()
+                .trim_end_matches(['╮', '─', ' '])
+                .trim();
+            assert!(allowed_titles.contains(&title), "width={width}: {row}");
+            if width == 120 && mode == InputMode::Filter {
+                assert!(title.contains("ENTER APPLY"), "width={width}: {row}");
+            }
+        }
+    }
+}
+
+#[test]
+fn hilog_counts_remain_anchored_during_live_redraws() {
+    let input = TextInput::new("");
+    for width in [72, 95, 96, 120] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
+        let mut initial_columns = None;
+        let mut initial_row = None;
+        for (following, wrap, indexing, pending, deferred, count) in [
+            (true, false, false, false, false, 9),
+            (true, false, false, true, false, 10),
+            (true, false, true, true, false, 10),
+            (false, true, false, false, true, 111),
+            (false, false, false, false, false, u64::MAX),
+            (true, false, false, false, false, 9),
+        ] {
+            terminal
+                .draw(|frame| {
+                    let mut view = disconnected_view(&input, &StreamState::Streaming);
+                    view.following_latest = following;
+                    view.soft_wrap = wrap;
+                    view.raw_count = count;
+                    view.visible_count = count;
+                    view.find_status = (count, count);
+                    render_app_with_device_panels(
+                        frame,
+                        view,
+                        &WindowDecorations {
+                            indexing,
+                            pending,
+                            deferred,
+                            ..Default::default()
+                        },
+                        DevicePanelView {
+                            active_streams: 1,
+                            sources: None,
+                        },
+                    );
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let y = app_layout(buffer.area).workspace.y;
+            let row = (0..width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>();
+            let scroll = if following {
+                "FOLLOWING LATEST"
+            } else {
+                "SCROLL PAUSED"
+            };
+            let columns = [scroll, "VISIBLE", "FIND"].map(|label| {
+                let index = row
+                    .find(label)
+                    .unwrap_or_else(|| panic!("width={width}: {row}"));
+                row[..index].chars().count()
+            });
+            assert_eq!(
+                columns,
+                *initial_columns.get_or_insert(columns),
+                "width={width}: {row}"
+            );
+            if count == 9 {
+                assert_eq!(
+                    &row,
+                    initial_row.get_or_insert_with(|| row.clone()),
+                    "width={width}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn device_list_aligns_status_and_detail_after_wide_or_long_labels() {
+    let labels = [
+        "phone",
+        "中文设备e\u{301}",
+        "这是一个很长的设备名称cannot-overflow",
+    ];
+    let devices = labels.map(|label| DeviceLogDevice {
+        id: label.to_owned(),
+        label: label.to_owned(),
+        status: "online".to_owned(),
+        detail: "DETAIL".to_owned(),
+    });
+    let input = TextInput::new("");
+    for width in [72, 120] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
+        terminal
+            .draw(|frame| {
+                let mut view = disconnected_view(&input, &StreamState::Stopped);
+                view.devices = &devices;
+                view.overlay = OverlayMode::Devices;
+                render_app(frame, view);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let start = app_layout(buffer.area).log_content.y;
+        let column = |label: &str, y| {
+            (0..=width - label.len() as u16)
+                .find(|&x| {
+                    label.bytes().enumerate().all(|(offset, byte)| {
+                        buffer[(x + offset as u16, y)].symbol().as_bytes() == [byte]
+                    })
+                })
+                .unwrap_or_else(|| panic!("width={width}, missing {label} in row {y}"))
+        };
+        for y in start + 1..start + devices.len() as u16 {
+            assert_eq!(
+                column("ONLINE", y),
+                column("ONLINE", start),
+                "width={width}, row={y}"
+            );
+            assert_eq!(
+                column("DETAIL", y),
+                column("DETAIL", start),
+                "width={width}, row={y}"
+            );
+        }
+        assert!((0..width).any(|x| buffer[(x, start + 1)].symbol() == "e\u{301}"));
+        assert!(!terminal.backend().to_string().contains("cannot-overflow"));
+    }
+}
+
+#[test]
+fn compact_stream_status_keeps_the_error_visible_while_retry_is_queued() {
+    let input = TextInput::new("");
+    let stream = StreamState::Error {
+        active: false,
+        message: "Stream exited".to_owned(),
+    };
+    let mut terminal = Terminal::new(TestBackend::new(72, 20)).unwrap();
+    terminal
+        .draw(|frame| {
+            let mut view = disconnected_view(&input, &stream);
+            view.device_id = Some("USB-01");
+            view.pending_stream_action = Some(arklog::StreamAction::Start);
+            render_app_with_device_panels(
+                frame,
+                view,
+                &WindowDecorations::default(),
+                DevicePanelView {
+                    active_streams: 0,
+                    sources: None,
+                },
+            );
+        })
+        .unwrap();
+    assert!(terminal.backend().to_string().contains("! START QUEUED"));
+}
+
+#[test]
+fn live_label_stays_in_place_when_device_counts_gain_a_digit() {
+    let input = TextInput::new("");
+    let devices = vec![three_devices()[0].clone(); 10];
+    let mut terminal = Terminal::new(TestBackend::new(72, 20)).unwrap();
+    let mut live_column = None;
+    for count in [9, 10, 9] {
+        terminal
+            .draw(|frame| {
+                let mut view = disconnected_view(&input, &StreamState::Streaming);
+                view.devices = &devices[..count];
+                render_app_with_device_panels(
+                    frame,
+                    view,
+                    &WindowDecorations::default(),
+                    DevicePanelView {
+                        active_streams: 1,
+                        sources: None,
+                    },
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let x = (0..=72 - 4)
+            .find(|&x| {
+                (0..4)
+                    .map(|offset| buffer[(x + offset, 1)].symbol())
+                    .collect::<String>()
+                    == "LIVE"
+            })
+            .unwrap();
+        assert_eq!(x, *live_column.get_or_insert(x), "devices={count}");
     }
 }
 
@@ -223,7 +712,7 @@ fn pending_stop_is_shown_as_stopping_instead_of_stopped() {
 
     let content = terminal.backend().to_string();
     assert!(content.contains("STOPPING"), "{content}");
-    assert!(!content.contains("■ STOPPED"), "{content}");
+    assert!(!content.contains("STOPPED"), "{content}");
 }
 
 #[test]

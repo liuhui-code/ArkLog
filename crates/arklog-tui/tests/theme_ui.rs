@@ -198,7 +198,7 @@ fn uses_one_semantic_palette_for_navigation_status_and_secondary_text() {
     assert!(tab.modifier.contains(Modifier::BOLD));
     assert!(tab.modifier.contains(Modifier::UNDERLINED));
 
-    let live = &buffer.content()[cell_index(buffer, "● LIVE")];
+    let live = &buffer.content()[cell_index(buffer, "LIVE")];
     assert_eq!(live.fg, Color::Rgb(166, 227, 161));
     assert!(live.modifier.contains(Modifier::BOLD));
 

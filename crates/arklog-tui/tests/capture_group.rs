@@ -4,7 +4,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 
-use arklog::CaptureGroup;
+use arklog::{CaptureGroup, ConnectionState};
 use arklog_core::DeviceLogDevice;
 
 fn online(id: &str) -> DeviceLogDevice {
@@ -115,12 +115,23 @@ fn capture_keeps_healthy_devices_through_failed_discovery_and_hotplug() {
     fs::write(&devices, "A USB Connected\n").unwrap();
     fs::write(&fail, "").unwrap();
     assert!(group.refresh_now().is_err());
+    group.request_refresh().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while group.connection() == &ConnectionState::Refreshing {
+        group
+            .tick()
+            .expect("keep discovery failure in connection state");
+        assert!(Instant::now() < deadline, "discovery did not finish");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(matches!(group.connection(), ConnectionState::Error(_)));
     assert_eq!(group.stream_id("B"), Some(b.as_str()));
     assert_eq!(group.active_count(), 2);
 
     fs::remove_file(&fail).unwrap();
     fs::write(&devices, "B USB Connected\nC USB Connected\n").unwrap();
     group.refresh_now().unwrap();
+    assert_eq!(group.connection(), &ConnectionState::Ready);
     let deadline = Instant::now() + Duration::from_secs(3);
     while group.stream_id("A").is_some() || group.stream_id("C").is_none() {
         group.drain(8, |_| Ok(())).unwrap();

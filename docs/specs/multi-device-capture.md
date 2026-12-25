@@ -28,7 +28,7 @@ arklog query --device B --start 2026-12-18T10:00:00+08:00 --end 2026-12-18T10:05
 
 - `devices` 列出设备 ID、显示名称和连接状态。成功发现零台设备时，`--json` 输出空数组。
 - `logs` 从终端直接启动整组采集。文本流给每行标注设备 ID，JSONL 包含 `device_id`、`seq`、`timestamp_ms` 和原文 `text`。诊断写 stderr。收到 `Ctrl+C` 或下游关闭管道时，回收该进程拥有的全部采集子进程。
-- `query --device <ID>` 查询正在运行的采集进程中该设备的暂存日志，包括仍在当前会话中的断线前记录。每次固定一个只读快照，起止时间都包含在范围内。结果按该设备的采集顺序输出 JSONL，每行包含 `device_id`、设备内序号 `index`、`timestamp_ms` 和原文 `text`。已知设备在范围内无记录时返回空结果，未知 ID 或采集进程不可达时在 stderr 给出错误。查询快照独立于 TUI 当前面板和 Filter/Find。 [时间参数格式](agent-log-query.md#tools-and-query-contract)
+- `query --device <ID>` 查询正在运行的采集进程中该设备的暂存日志，包括仍在当前会话中的断线前记录。起止时间都包含在范围内。结果以时间倒序分页，同毫秒按采集顺序排列。默认 100 条，可用 `--limit` 调整。每行 JSONL 包含 `device_id`、设备内序号 `index`、`timestamp_ms` 和原文 `text`。stderr 提供下一页的 `next_cursor=TOKEN`，可用 `--cursor TOKEN` 在同一查询快照内续页。已知设备无匹配记录时返回空结果。查询快照独立于 TUI 当前面板和 Filter/Find。 [时间参数格式](agent-log-query.md#tools-and-query-contract)
 - TUI 和无界面采集进程可用现有 `ARKLOG_MCP_PORT` 配置启用本地查询入口。CLI 通过同一端口连接目标采集进程，例如在 macOS 用 `ARKLOG_MCP_PORT=38765 arklog` 启动 TUI，再用前述 `query` 命令查询默认端口。多个采集进程使用不同端口，查询端使用与目标进程相同的端口配置。查询复用运行中的采集和暂存数据。 [现有本地查询入口](../../crates/arklog-tui/src/mcp_runtime.rs#L17)
 
 ### 命令帮助和用户文档
@@ -38,7 +38,7 @@ arklog query --device B --start 2026-12-18T10:00:00+08:00 --end 2026-12-18T10:05
 | `arklog --help` | 说明 `arklog` 打开 TUI，列出 `devices`、`logs`、`query`、`update` 和 `--mcp` 入口。 |
 | `arklog devices --help` | `arklog devices [--json]`。列出 HDC 设备及状态，`--json` 输出 JSON 数组。 |
 | `arklog logs --help` | `arklog logs [--format text\|jsonl]`。采集全部在线设备，新上线设备自动加入。默认文本，每条日志标记设备，`Ctrl+C` 停止。 |
-| `arklog query --help` | `arklog query --device <ID> --start <TIME> --end <TIME>`。必填参数、设备 ID 获取方式、含边界的时间格式、JSONL 输出、如何用 `ARKLOG_MCP_PORT` 连接采集进程，以及按设备查询的示例。 |
+| `arklog query --help` | `arklog query --device <ID> --start <TIME> --end <TIME> [--limit <N>] [--cursor <TOKEN>]`。说明时间边界、分页参数、JSONL 输出，以及如何连接采集进程。 |
 
 各帮助入口支持 `-h` 和 `--help`，先于终端初始化、HDC 发现和本地查询连接处理，帮助正文写 stdout，成功退出码为 `0`。未知命令、未知选项和缺少必填参数应在 stderr 给出用法错误与对应帮助入口，返回 `2`。通过二进制测试验证帮助在无 HDC、无 TTY、无采集进程时可用，并验证从帮助中复制的命令符合实际参数解析。
 

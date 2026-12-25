@@ -101,10 +101,10 @@ arklog devices --json
 ARKLOG_MCP_PORT=38765 arklog logs --format jsonl
 ```
 
-在第二个终端查询同一时间段内两台设备的日志。查询客户端默认使用端口 `38765`。
+在第二个终端查询同一时间段内两台设备的最新日志。查询客户端默认使用端口 `38765`。
 
 ```bash
-arklog query --device A --start 2026-12-18T10:00:00+08:00 --end 2026-12-18T10:05:00+08:00
+arklog query --device A --start 2026-12-18T10:00:00+08:00 --end 2026-12-18T10:05:00+08:00 --limit 50
 arklog query --device B --start 2026-12-18T10:00:00+08:00 --end 2026-12-18T10:05:00+08:00
 ```
 
@@ -123,7 +123,11 @@ arklog query --device A --start '2026-12-18T10:00:00+08:00' --end '2026-12-18T10
 arklog query --device B --start '2026-12-18T10:00:00+08:00' --end '2026-12-18T10:05:00+08:00'
 ```
 
-`logs` 默认输出带设备 ID 的文本，`--format jsonl` 每行输出 `device_id`、`seq`、`timestamp_ms` 和 `text`。`Ctrl+C` 停止整组命令行采集。`query` 从运行中的采集进程读取指定设备的本地暂存日志，按该设备的采集顺序输出 JSONL，每行含 `device_id`、`index`、`timestamp_ms` 和 `text`。起止时间都包含在查询范围内，零条匹配时 stdout 为空。已知的离线设备仍可查询其在当前本地会话中已经采到的日志。
+`logs` 默认输出带设备 ID 的文本，`--format jsonl` 每行输出 `device_id`、`seq`、`timestamp_ms` 和 `text`。`Ctrl+C` 停止整组命令行采集。
+
+`query` 按日志时间从新到旧输出一页，同毫秒按采集顺序排列。默认 100 条，`--limit` 可设为 1 到 1000 条。stdout 每行仍是含 `device_id`、`index`、`timestamp_ms` 和 `text` 的 JSONL。起止时间都包含在范围内，零条匹配时 stdout 为空。已知设备离线时也可查询其在当前会话中已采到的日志。
+
+有更早的日志时，stderr 会输出 `next_cursor=TOKEN`。保留设备和时间范围，把等号后的值传给 `--cursor` 续页。续页基于第一页时已有的记录。采集进程重启或清空日志后，需要从第一页重新查询。
 
 采集进程须设置 `ARKLOG_MCP_PORT` 才会开放本机查询。如果采集进程使用其他端口，第二个终端也须设置相同的 `ARKLOG_MCP_PORT`。查询基于采集快照，和 TUI 当前显示的面板、Filter 或 Find 无关。 [多设备采集规格](docs/specs/multi-device-capture.md)
 

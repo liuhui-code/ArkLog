@@ -5,7 +5,10 @@ use ratatui::{
     Frame,
 };
 
-use crate::{input_ui::render_text_input, theme, LogTab, StreamAction, StreamState};
+use crate::{
+    input_ui::render_text_input, log_geometry::display_width, theme, LogTab, StreamAction,
+    StreamState,
+};
 
 use super::{AppView, DevicePanelView, InputMode, OverlayMode};
 
@@ -15,29 +18,21 @@ pub(super) fn render_header(
     view: &AppView<'_>,
     panels: Option<&DevicePanelView<'_>>,
 ) {
-    let editing_query = matches!(view.input_mode, InputMode::Filter | InputMode::Find);
     let narrow = area.width < theme::NARROW_CONTROLS_BREAKPOINT;
+    let connection_failed = is_connection_error(view.connection_status);
+    let stale_while_live = connection_failed && *view.stream_state == StreamState::Streaming;
     let query_shows_connection = view.overlay == OverlayMode::None
         && view.input_mode == InputMode::Normal
-        && is_connection_error(view.connection_status);
+        && connection_failed
+        && !stale_while_live;
     let has_panel = view.device_id.is_some() || panels.is_some();
-    let show_connection_summary = !has_panel && !query_shows_connection;
-    let show_connection_details = !has_panel && query_shows_connection;
-    let device_width = match (editing_query, show_connection_details, narrow) {
-        (true, _, _) => theme::EDITING_DEVICE_WIDTH,
-        (false, true, true) => theme::NARROW_EMPTY_DEVICE_WIDTH,
-        (false, true, false) => theme::EMPTY_DEVICE_WIDTH,
-        (false, false, true) => theme::NARROW_DEVICE_WIDTH,
-        (false, false, false) => theme::CONNECTED_DEVICE_WIDTH,
-    };
-    let status_width = if show_connection_summary {
-        theme::CONNECTION_STATUS_WIDTH
-    } else if !has_panel {
-        theme::HIDDEN_STREAM_WIDTH
-    } else if editing_query || narrow {
-        theme::NARROW_STREAM_STATUS_WIDTH
+    let (device_width, status_width) = if narrow {
+        (
+            theme::NARROW_DEVICE_WIDTH,
+            theme::NARROW_RUNTIME_STATUS_WIDTH,
+        )
     } else {
-        theme::CONNECTED_STREAM_STATUS_WIDTH
+        (theme::DEVICE_WIDTH, theme::RUNTIME_STATUS_WIDTH)
     };
     let [device, tabs, query, stream] = Layout::horizontal([
         Constraint::Length(device_width),
@@ -46,10 +41,11 @@ pub(super) fn render_header(
         Constraint::Length(status_width),
     ])
     .areas(area);
-    let pending_hint = match view.pending_stream_action {
-        Some(StreamAction::Start) => " · START QUEUED",
-        Some(StreamAction::Stop) => " · STOP QUEUED",
-        None => "",
+    let pending_label = match (view.pending_stream_action, view.stream_state) {
+        (Some(StreamAction::Start), StreamState::Stopping) => Some("RESTART QUEUED"),
+        (Some(StreamAction::Start), _) => Some("START QUEUED"),
+        (Some(StreamAction::Stop), _) => Some("STOP QUEUED"),
+        (None, _) => None,
     };
     let device_label = view.device_id.map(|id| {
         view.devices
@@ -57,38 +53,45 @@ pub(super) fn render_header(
             .find(|device| device.id == id)
             .map_or(id, |device| device.label.as_str())
     });
+    let device_content_width = theme::panel_content_width(device.width);
     let device_line = match device_label {
-        Some(label) => Line::from(vec![
-            Span::styled("● ", theme::connection_status(view.device_status)),
-            Span::styled(label, theme::emphasized_text()),
-            Span::raw(format!(
+        Some(label) => {
+            let marker = Span::styled("● ", theme::connection_status(view.device_status));
+            let status = format!(
                 "{}{}",
                 theme::DEVICE_FIELD_GAP,
                 view.device_status.to_ascii_uppercase()
-            )),
-        ]),
+            );
+            let mut line = Line::from(vec![marker, Span::styled(label, theme::emphasized_text())]);
+            if line.width() + status.len() <= device_content_width {
+                line.spans.push(Span::raw(status));
+            }
+            line
+        }
         None if panels.is_some() && view.devices.is_empty() => Line::from(vec![
             Span::styled("All", theme::emphasized_text()),
             Span::styled(" · 0 online", theme::text(theme::Tone::Muted)),
         ]),
         None if panels.is_some() => Line::styled("All", theme::emphasized_text()),
-        None if show_connection_summary => Line::styled(
-            match view.pending_stream_action {
-                Some(StreamAction::Start) => "START QUEUED",
-                Some(StreamAction::Stop) => "STOP QUEUED",
-                None if view.connection_status == "Select an online device" => "Select device",
-                None => "No devices",
-            },
-            theme::text(theme::Tone::Warning),
-        ),
         None => Line::styled(
-            format!("No devices · {}{pending_hint}", view.connection_status),
+            pending_label.unwrap_or(if view.connection_status == "Select an online device" {
+                "Select device"
+            } else {
+                "No devices"
+            }),
             theme::text(theme::Tone::Warning),
         ),
     };
+    let device_line = if device_line.width() <= device_content_width {
+        device_line.centered()
+    } else {
+        device_line
+    };
     frame.render_widget(
-        Paragraph::new(device_line).block(theme::panel(if panels.is_some() {
-            " Ctrl+D · PANEL "
+        Paragraph::new(device_line).block(theme::panel(if stale_while_live {
+            " HDC STALE "
+        } else if panels.is_some() {
+            " Ctrl+D PANEL "
         } else {
             " DEVICE "
         })),
@@ -102,43 +105,30 @@ pub(super) fn render_header(
             .block(theme::panel(" LOG VIEWS · F1/F2 ")),
         tabs,
     );
-    render_query(frame, query, view);
+    render_query(frame, query, view, query_shows_connection);
+    // Keep stream status cells fixed-width in terminals with different glyph-width settings.
     let (stream_label, tone) = match view.stream_state {
-        StreamState::Starting => ("◌ STARTING", theme::Tone::Info),
-        StreamState::Streaming => ("● LIVE", theme::Tone::Success),
-        StreamState::Stopping => ("◌ STOPPING", theme::Tone::Warning),
-        StreamState::Stopped => ("■ STOPPED", theme::Tone::Warning),
+        StreamState::Starting => ("STARTING", theme::Tone::Info),
+        StreamState::Streaming => ("LIVE", theme::Tone::Success),
+        StreamState::Stopping => ("STOPPING", theme::Tone::Warning),
+        StreamState::Stopped => ("STOPPED", theme::Tone::Warning),
         StreamState::Error { active: true, .. } => ("! ACTIVE", theme::Tone::Error),
         StreamState::Error { active: false, .. } => ("! STOPPED", theme::Tone::Error),
     };
-    let stream_detail = match (view.stream_state, view.pending_stream_action) {
-        (StreamState::Stopping, Some(StreamAction::Start)) => "RESTART QUEUED",
-        (StreamState::Starting, Some(StreamAction::Stop)) => "STOP QUEUED",
-        _ => view.stream_state.message(),
-    };
-    let stream_line = if let Some(panels) = panels {
-        let label = if panels.active_streams > 0 && *view.stream_state == StreamState::Streaming {
+    let stream_label = match panels {
+        Some(panels)
+            if panels.active_streams > 0 && *view.stream_state == StreamState::Streaming =>
+        {
             format!(
-                "● {}/{} LIVE",
+                "LIVE {}/{}",
                 panels.active_streams,
                 view.devices.len().max(panels.active_streams)
             )
-        } else {
-            stream_label.to_owned()
-        };
-        Line::from(vec![
-            Span::styled(label, theme::strong_text(tone)),
-            Span::raw(pending_hint),
-        ])
-    } else if !has_panel {
-        Line::from("")
-    } else {
-        Line::from(vec![
-            Span::styled(stream_label, theme::strong_text(tone)),
-            Span::raw(format!("{}{stream_detail}", theme::DEVICE_FIELD_GAP)),
-        ])
+        }
+        _ => stream_label.to_owned(),
     };
-    if show_connection_summary {
+    let width = theme::panel_content_width(stream.width);
+    let (title, line) = if !has_panel {
         let (label, tone) = match view.connection_status {
             "No devices" => ("NO DEVICES", theme::Tone::Warning),
             "Refreshing devices" => ("REFRESHING", theme::Tone::Info),
@@ -146,17 +136,35 @@ pub(super) fn render_header(
             "Devices ready" => ("READY", theme::Tone::Info),
             _ => ("HDC ERROR", theme::Tone::Error),
         };
-        frame.render_widget(
-            Paragraph::new(Span::styled(label, theme::strong_text(tone)))
-                .block(theme::panel(" CONNECTION ")),
-            stream,
-        );
-    } else if has_panel {
-        frame.render_widget(
-            Paragraph::new(stream_line).block(theme::panel(" STREAM ")),
-            stream,
-        );
-    }
+        let title = if query_shows_connection {
+            " STATUS "
+        } else {
+            " CONNECTION "
+        };
+        (title, Line::styled(label, theme::strong_text(tone)))
+    } else {
+        let mut line = Line::styled(stream_label, theme::strong_text(tone));
+        if let Some(queued) = pending_label {
+            let suffix = format!("{}{queued}", theme::DEVICE_FIELD_GAP);
+            if line.width() + suffix.len() <= width {
+                line.spans.push(Span::raw(suffix));
+            } else if matches!(view.stream_state, StreamState::Error { .. }) {
+                line = Line::styled(format!("! {queued}"), theme::strong_text(tone));
+            } else {
+                line = Line::styled(queued, theme::strong_text(theme::Tone::Warning));
+            }
+        } else if matches!(view.stream_state, StreamState::Error { .. }) {
+            let error = format!("{}{}", theme::DEVICE_FIELD_GAP, view.stream_state.message());
+            line.spans.push(Span::raw(error));
+        }
+        (" STREAM ", line)
+    };
+    let line = if line.width() <= width {
+        line.centered()
+    } else {
+        line
+    };
+    frame.render_widget(Paragraph::new(line).block(theme::panel(title)), stream);
 }
 
 fn is_connection_error(status: &str) -> bool {
@@ -166,35 +174,49 @@ fn is_connection_error(status: &str) -> bool {
     )
 }
 
-fn render_query(frame: &mut Frame, area: Rect, view: &AppView<'_>) {
-    let (title, value, tone) = if view.overlay == OverlayMode::Devices {
+fn render_query(frame: &mut Frame, area: Rect, view: &AppView<'_>, show_connection_error: bool) {
+    let (titles, value, tone): (&[&str], _, _) = if view.overlay == OverlayMode::Devices {
         (
-            " CONNECTED DEVICES · Ctrl+R refresh · ESC CLOSE ",
+            &[
+                " CONNECTED DEVICES · Ctrl+R refresh · ESC CLOSE ",
+                " DEVICES · ESC CLOSE ",
+                " DEVICES ",
+            ],
             view.connection_status,
             theme::Tone::Info,
         )
     } else {
         match view.input_mode {
             InputMode::Filter => (
-                " REGEX FILTER · TAB COMPLETE · ENTER APPLY · ↑/↓ HISTORY ",
+                &[
+                    " REGEX FILTER · TAB COMPLETE · ENTER APPLY · ↑/↓ HISTORY ",
+                    " REGEX FILTER · TAB COMPLETE · ENTER APPLY ",
+                    " REGEX FILTER ",
+                ],
                 view.input.text,
                 theme::Tone::Warning,
             ),
             InputMode::Find => (
-                " FIND IN HILOG · ENTER NEXT · Ctrl+A/C/X/V/Z ",
+                &[
+                    " FIND IN HILOG · ENTER NEXT · Ctrl+A/C/X/V/Z ",
+                    " FIND IN HILOG · ENTER NEXT ",
+                    " FIND HILOG ",
+                ],
                 view.input.text,
                 theme::Tone::Accent,
             ),
-            InputMode::Normal if is_connection_error(view.connection_status) => {
-                (" CONNECTION ", view.connection_status, theme::Tone::Error)
-            }
+            InputMode::Normal if show_connection_error => (
+                &[" CONNECTION "],
+                view.connection_status,
+                theme::Tone::Error,
+            ),
             InputMode::Normal if view.tab == LogTab::FaultLog => (
-                " FAULT LOG · Ctrl+R REFRESH ",
+                &[" FAULT LOG · Ctrl+R REFRESH ", " FAULT LOG "],
                 "Inspect raw device diagnostics",
                 theme::Tone::Muted,
             ),
             InputMode::Normal => (
-                " REGEX FILTER · Ctrl+E TO EDIT ",
+                &[" REGEX FILTER · Ctrl+E TO EDIT ", " REGEX FILTER "],
                 if view.filter_query.is_empty() {
                     "<all raw logs>"
                 } else {
@@ -204,6 +226,11 @@ fn render_query(frame: &mut Frame, area: Rect, view: &AppView<'_>) {
             ),
         }
     };
+    let title = titles
+        .iter()
+        .copied()
+        .find(|title| display_width(title) <= theme::panel_content_width(area.width) as u64)
+        .unwrap_or_default();
     if matches!(view.input_mode, InputMode::Filter | InputMode::Find) {
         let mut input = view.input;
         if view.input_mode == InputMode::Filter

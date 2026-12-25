@@ -53,7 +53,7 @@ fn stopping_stream_shows_when_a_restart_is_queued() {
     let content = terminal.backend().to_string();
     assert!(content.contains("STOPPING"), "{content}");
     assert!(content.contains("RESTART QUEUED"), "{content}");
-    assert!(!content.contains("■ STOPPED"), "{content}");
+    assert!(!content.contains("STOPPED"), "{content}");
 }
 
 #[test]

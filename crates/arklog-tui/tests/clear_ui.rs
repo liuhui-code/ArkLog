@@ -62,7 +62,7 @@ fn minimum_width_hilog_view_maximizes_log_workspace_without_a_footer() {
         "view shortcuts must remain visible at 72 columns"
     );
     assert!(rendered.contains("REGEX FILTER"));
-    assert!(rendered.contains("● LIVE"));
+    assert!(rendered.contains("LIVE"));
     assert!(!rendered.contains("VISIBLE  │  FIND"));
     assert_eq!(terminal.backend().buffer()[(0, 15)].symbol(), "╰");
     assert_eq!(terminal.backend().buffer()[(71, 15)].symbol(), "╯");

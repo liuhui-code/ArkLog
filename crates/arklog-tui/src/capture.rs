@@ -223,7 +223,9 @@ impl CaptureGroup {
         self.notices.clear();
         if let Some(result) = self.refresh.poll() {
             changed = true;
-            failure = self.apply_refresh(result).err();
+            if let Err(error) = self.apply_refresh(result) {
+                self.notices.push(error);
+            }
         }
         match self.reconcile() {
             Ok(updated) => changed |= updated,

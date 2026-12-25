@@ -32,24 +32,34 @@ fn mouse_selection_reaches_hilog_but_not_query_editors_or_device_overlays() {
         .state_mut()
         .append_lines(["first line"])
         .unwrap();
-    app.controller.state_mut().set_viewport_size(78, 15);
+    let area = Rect::new(0, 0, 80, 20);
+    let viewport = arklog::app_layout_with_sources(area, false);
+    app.controller
+        .state_mut()
+        .set_viewport_size(viewport.log_content_width, viewport.log_content_height);
     let click = MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
-        column: 1,
-        row: 4,
+        column: viewport.log_content.x,
+        row: viewport.log_content.y,
         modifiers: KeyModifiers::NONE,
     };
-    let area = Rect::new(0, 0, 80, 20);
     app.input_mode = InputMode::Filter;
     assert!(!app.handle_mouse(click, area));
     app.input_mode = InputMode::Normal;
     app.overlay = OverlayMode::Devices;
     assert!(!app.handle_mouse(click, area));
     app.overlay = OverlayMode::None;
+    assert!(!app.handle_mouse(
+        MouseEvent {
+            column: click.column - 1,
+            ..click
+        },
+        area,
+    ));
     assert!(app.handle_mouse(click, area));
     let release = MouseEvent {
         kind: MouseEventKind::Up(MouseButton::Left),
-        column: 6,
+        column: click.column + 5,
         ..click
     };
     assert!(app.handle_mouse(release, area));

@@ -71,8 +71,15 @@ Local processes can read logs when the loopback listener is enabled.
 The same listener serves `arklog query --device <ID> --start <TIME> --end <TIME>`.
 The CLI uses the same inclusive timestamp bounds and opens a device snapshot in
 the current local workspace. This includes records from before that device last
-reconnected if they remain in the workspace. The CLI streams JSONL in capture
-order, with `device_id`, the device-local `index`, `timestamp_ms` and raw `text`.
+reconnected if they remain in the workspace. The CLI streams one page of JSONL
+to stdout with `device_id`, the device-local `index`, `timestamp_ms` and raw
+`text`. Pages sort by descending timestamp, with capture order breaking ties.
+`--limit` accepts 1 through 1000 records and defaults to 100. The CLI prints
+`next_cursor=TOKEN` to stderr when more matching records exist. `--cursor TOKEN`
+continues the same device and inclusive range, up to the first page's capture
+boundary. Clear and collector replacement invalidate the cursor. Each page
+scans the existing timestamp index and holds at most the page size plus one
+match in memory before it reads the selected log bodies.
 The CLI client defaults to port `38765` and uses `ARKLOG_MCP_PORT` to select
 another collector port. [Multi-device capture](multi-device-capture.md#cli)
 
@@ -102,3 +109,7 @@ matching records and complete scans with no match.
 real loopback calls into a controller. The range regression returns 1,102
 records in one response, including a record over 1 MiB, and verifies
 newest-first order and capture order within the same millisecond.
+
+`tests/cli.rs` drives the binary across pages with out-of-order timestamps,
+ties spanning a page boundary, and live appends after the first page. It checks
+default page size, JSONL output, cursor validation, and exact end-of-range pages.

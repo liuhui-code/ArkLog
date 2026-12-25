@@ -103,26 +103,59 @@ pub fn query_device(
     device_id: &str,
     start: &str,
     end: &str,
-    mut output: impl Write,
+    output: impl Write,
 ) -> io::Result<()> {
+    stream_device_query(
+        port,
+        "cli_query",
+        json!({"device_id": device_id, "start": start, "end": end}),
+        output,
+    )
+    .map(|_| ())
+}
+
+/// Stream one newest-first page and return the continuation cursor, if any.
+pub fn query_device_page(
+    port: u16,
+    device_id: &str,
+    start: &str,
+    end: &str,
+    limit: usize,
+    cursor: Option<&str>,
+    output: impl Write,
+) -> io::Result<Option<String>> {
+    stream_device_query(
+        port,
+        "cli_query_page",
+        json!({"device_id": device_id, "start": start, "end": end, "limit": limit, "cursor": cursor}),
+        output,
+    )
+}
+
+fn stream_device_query(
+    port: u16,
+    name: &str,
+    arguments: Value,
+    mut output: impl Write,
+) -> io::Result<Option<String>> {
     let mut stream = connect_runtime(port).map_err(|error| {
         io::Error::new(error.kind(), format!(
             "ArkLog query connection failed: {error}. Start a collector with ARKLOG_MCP_PORT={port}."
         ))
     })?;
-    write_message(
-        &mut stream,
-        &json!({
-            "name":"cli_query", "arguments":{"device_id":device_id, "start":start, "end":end}
-        }),
-    )?;
+    write_message(&mut stream, &json!({"name": name, "arguments": arguments}))?;
     let mut input = BufReader::new(stream);
     while let Some(frame) = read_message(&mut input, MAX_QUERY_FRAME_BYTES)? {
         if let Some(error) = frame["error"].as_str() {
             return Err(io::Error::other(error));
         }
         if frame["done"] == true {
-            return Ok(());
+            return Ok(frame["next_cursor"].as_str().map(str::to_owned));
+        }
+        if name == "cli_query_page" && frame["isError"] == true {
+            return Err(io::Error::other(
+                "The collector does not support paginated queries. Restart the collector with this ArkLog version.",
+            ));
         }
         let record = frame.get("record").ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidData, "Invalid ArkLog query response")

@@ -184,7 +184,9 @@ fn renders_the_real_connection_failure_inside_the_no_devices_status() {
         .iter()
         .map(|cell| cell.symbol())
         .collect::<String>();
-    assert!(rendered.contains("stale snapshot"));
+    assert!(rendered.contains("HDC STALE"));
+    assert!(rendered.contains("<all raw logs>"));
+    assert!(!rendered.contains("stale snapshot"));
 }
 
 #[test]

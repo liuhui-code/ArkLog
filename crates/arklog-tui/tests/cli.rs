@@ -1,12 +1,25 @@
 use std::process::Command;
 
+#[cfg(unix)]
+struct Collector(std::process::Child);
+
+#[cfg(unix)]
+impl Drop for Collector {
+    fn drop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(None)) {
+            unsafe { libc::kill(self.0.id() as libc::pid_t, libc::SIGINT) };
+            let _ = self.0.wait();
+        }
+    }
+}
+
 #[test]
 fn cli_help_is_available_without_hdc_or_a_terminal() {
     for (args, expected) in [
         (vec!["--help"], "query"),
         (vec!["devices", "--help"], "--json"),
         (vec!["logs", "-h"], "--format"),
-        (vec!["query", "--help"], "--device"),
+        (vec!["query", "--help"], "--cursor"),
     ] {
         let result = Command::new(env!("CARGO_BIN_EXE_arklog"))
             .args(args)
@@ -24,6 +37,14 @@ fn cli_help_is_available_without_hdc_or_a_terminal() {
     assert_eq!(result.status.code(), Some(2));
     assert!(result.stdout.is_empty());
     assert!(String::from_utf8_lossy(&result.stderr).contains("query --help"));
+    let invalid_limit = Command::new(env!("CARGO_BIN_EXE_arklog"))
+        .args([
+            "query", "--device", "A", "--start", "1", "--end", "2", "--limit", "0",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(invalid_limit.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&invalid_limit.stderr).contains("--limit"));
 }
 
 #[cfg(unix)]
@@ -32,20 +53,9 @@ fn cli_logs_collects_all_devices_and_queries_each_device() {
     use std::fs;
     use std::io::{BufRead, BufReader};
     use std::os::unix::fs::PermissionsExt;
-    use std::process::{Child, Stdio};
+    use std::process::Stdio;
     use std::sync::mpsc;
     use std::time::Duration;
-
-    struct Collector(Child);
-    impl Drop for Collector {
-        fn drop(&mut self) {
-            // Close gracefully even if an assertion fails.
-            if matches!(self.0.try_wait(), Ok(None)) {
-                unsafe { libc::kill(self.0.id() as libc::pid_t, libc::SIGINT) };
-                let _ = self.0.wait();
-            }
-        }
-    }
 
     let directory = tempfile::tempdir().unwrap();
     let hdc = directory.path().join("hdc");
@@ -155,6 +165,166 @@ fn cli_logs_collects_all_devices_and_queries_each_device() {
         }),
         "collector leaked a query session on interrupt"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_query_pages_by_timestamp_across_ties_and_live_appends() {
+    use serde_json::{json, Value};
+    use std::fs;
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let directory = tempfile::tempdir().unwrap();
+    let hdc = directory.path().join("hdc");
+    fs::write(&hdc, r#"#!/bin/sh
+if [ "$1" = list ]; then
+    printf 'A USB Connected\nB USB Connected\n'
+elif [ "$3" = hilog ] && [ "$2" = A ]; then
+    printf '%s\n' '1.000 oldest' '4.000 first tie' '3.000 middle' '4.000 second tie' 'undated' '5.000 outside'
+    while [ ! -e "${0%/*}/continue" ]; do sleep 0.05; done
+    printf '%s\n' '4.000 late tie' '2.000 late older'
+    i=0
+    while [ "$i" -lt 104 ]; do
+        printf '6.000 recent-%s\n' "$i"
+        i=$((i + 1))
+    done
+    exec sleep 30
+elif [ "$3" = hilog ]; then
+    printf '4.000 other device\n'
+    exec sleep 30
+fi
+"#).unwrap();
+    fs::set_permissions(&hdc, fs::Permissions::from_mode(0o755)).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    drop(listener);
+
+    let mut collector = Collector(
+        Command::new(env!("CARGO_BIN_EXE_arklog"))
+            .args(["logs", "--format", "jsonl"])
+            .env("ARKLOG_HDC_PATH", &hdc)
+            .env("ARKLOG_MCP_PORT", &port)
+            .env("TMPDIR", directory.path())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let stdout = collector.0.stdout.take().unwrap();
+    let (send, receive) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            if send.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    for _ in 0..7 {
+        receive
+            .recv_timeout(Duration::from_secs(8))
+            .unwrap()
+            .unwrap();
+    }
+
+    let query = |device: &str, end: &str, options: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_arklog"))
+            .args(["query", "--device", device, "--start", "1000", "--end", end])
+            .args(options)
+            .env("ARKLOG_MCP_PORT", &port)
+            .output()
+            .unwrap()
+    };
+    let records = |output: &std::process::Output| {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        std::str::from_utf8(&output.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let indices = |rows: Vec<Value>| {
+        rows.into_iter()
+            .map(|row| row["index"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(indices(records(&query("A", "4000", &[]))), [1, 3, 2, 0]);
+    let first = query("A", "4000", &["--limit", "2"]);
+    assert_eq!(
+        records(&first),
+        [
+            json!({"device_id":"A","index":1,"timestamp_ms":4000,"text":"4.000 first tie"}),
+            json!({"device_id":"A","index":3,"timestamp_ms":4000,"text":"4.000 second tie"}),
+        ]
+    );
+    let metadata = std::str::from_utf8(&first.stderr).unwrap();
+    let cursor = metadata
+        .trim()
+        .strip_prefix("next_cursor=")
+        .expect("page cursor");
+    let tied = query("A", "4000", &["--limit", "1"]);
+    let tied_metadata = std::str::from_utf8(&tied.stderr).unwrap();
+    let tie_cursor = tied_metadata
+        .trim()
+        .strip_prefix("next_cursor=")
+        .expect("tie cursor");
+    assert_eq!(
+        indices(records(&query(
+            "A",
+            "4000",
+            &["--limit", "2", "--cursor", tie_cursor]
+        ))),
+        [3, 2]
+    );
+
+    fs::write(directory.path().join("continue"), "").unwrap();
+    for _ in 0..106 {
+        receive
+            .recv_timeout(Duration::from_secs(8))
+            .unwrap()
+            .unwrap();
+    }
+    let second = query("A", "4000", &["--limit", "2", "--cursor", cursor]);
+    assert_eq!(indices(records(&second)), [2, 0]);
+    assert!(
+        second.stderr.is_empty(),
+        "an exact final page has no cursor"
+    );
+    assert_eq!(
+        indices(records(&query("A", "4000", &[]))),
+        [1, 3, 6, 2, 7, 0]
+    );
+    let default = query("A", "6000", &[]);
+    assert_eq!(indices(records(&default)), (8..108).collect::<Vec<_>>());
+    let default_metadata = std::str::from_utf8(&default.stderr).unwrap();
+    let default_cursor = default_metadata
+        .trim()
+        .strip_prefix("next_cursor=")
+        .expect("default page cursor");
+    assert_eq!(
+        indices(records(&query("A", "6000", &["--cursor", default_cursor]))),
+        [108, 109, 110, 111, 5, 1, 3, 6, 2, 7, 0]
+    );
+
+    for bad in [
+        query("B", "4000", &["--cursor", cursor]),
+        query("A", "5000", &["--cursor", cursor]),
+        query("A", "4000", &["--cursor", "not-a-cursor"]),
+    ] {
+        assert!(!bad.status.success());
+        assert!(bad.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&bad.stderr).contains("cursor"));
+    }
+
+    drop(collector);
+    reader.join().unwrap();
 }
 
 #[cfg(unix)]
