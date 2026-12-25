@@ -97,7 +97,7 @@ pub(crate) fn log_level_field(raw: &str) -> Option<(Range<usize>, LogLevel)> {
     {
         fields.get(standard_start + 4)
     } else if fields.len() >= 4
-        && crate::agent_query::parse_epoch_millis(fields[0].1).is_some()
+        && crate::log_timestamp::parse_epoch_millis(fields[0].1).is_some()
         && fields[1].1.parse::<u64>().is_ok()
         && fields[2].1.parse::<u64>().is_ok()
     {

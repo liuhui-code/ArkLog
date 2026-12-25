@@ -433,23 +433,23 @@ fn header_columns_stay_put_through_query_editing_and_device_discovery() {
 #[test]
 fn query_titles_show_complete_labels_at_narrow_widths() {
     let input = TextInput::new("needle");
-    for width in [72, 80, 95, 96, 120] {
+    for width in [72, 80, 95, 96, 120, 150] {
         let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
         for (mode, allowed_titles) in [
             (
                 InputMode::Filter,
                 [
                     "REGEX FILTER",
-                    "REGEX FILTER · TAB COMPLETE · ENTER APPLY",
-                    "REGEX FILTER · TAB COMPLETE · ENTER APPLY · ↑/↓ HISTORY",
+                    "REGEX FILTER | TAB COMPLETE | ENTER APPLY",
+                    "REGEX FILTER | TAB COMPLETE | ENTER APPLY | UP/DOWN HISTORY",
                 ],
             ),
             (
                 InputMode::Find,
                 [
                     "FIND HILOG",
-                    "FIND IN HILOG · ENTER NEXT",
-                    "FIND IN HILOG · ENTER NEXT · Ctrl+A/C/X/V/Z",
+                    "FIND IN HILOG | ENTER NEXT",
+                    "FIND IN HILOG | ENTER NEXT | Ctrl+A/C/X/V/Z",
                 ],
             ),
         ] {
@@ -474,6 +474,176 @@ fn query_titles_show_complete_labels_at_narrow_widths() {
             if width == 120 && mode == InputMode::Filter {
                 assert!(title.contains("ENTER APPLY"), "width={width}: {row}");
             }
+            if width == 150 && mode == InputMode::Filter {
+                assert!(title.contains("UP/DOWN HISTORY"), "width={width}: {row}");
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn query_mode_round_trip_leaves_no_residue_when_shortcut_glyphs_are_wide() {
+    use ratatui::{backend::CrosstermBackend, layout::Rect, TerminalOptions, Viewport};
+    use std::{cell::RefCell, io};
+
+    struct Capture<'a>(&'a RefCell<Vec<u8>>);
+
+    impl io::Write for Capture<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.borrow_mut().write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn recording_terminal(
+        bytes: &RefCell<Vec<u8>>,
+        width: u16,
+    ) -> Terminal<CrosstermBackend<Capture<'_>>> {
+        Terminal::with_options(
+            CrosstermBackend::new(Capture(bytes)),
+            TerminalOptions {
+                viewport: Viewport::Fixed(Rect::new(0, 0, width, 20)),
+            },
+        )
+        .unwrap()
+    }
+
+    let input = TextInput::new("");
+    let stream = StreamState::Stopped;
+    let draw = |frame: &mut ratatui::Frame, mode, overlay| {
+        let mut view = disconnected_view(&input, &stream);
+        view.input_mode = mode;
+        view.overlay = overlay;
+        view.filter_query = "";
+        render_app(frame, view);
+    };
+    for width in [150, 120, 72] {
+        let mut baseline = Terminal::new(TestBackend::new(width, 20)).unwrap();
+        baseline
+            .draw(|frame| draw(frame, InputMode::Normal, OverlayMode::None))
+            .unwrap();
+        let buf = baseline.backend().buffer();
+        let borders = (0..width)
+            .filter(|&x| buf[(x, 0)].symbol() == "╭")
+            .collect::<Vec<_>>();
+        let query = usize::from(borders[2] + 1)..usize::from(borders[3] - 1);
+        let before = [0, 1].map(|y| {
+            (0..width)
+                .map(|x| buf[(x, y)].symbol().chars().next().unwrap())
+                .collect::<Vec<_>>()
+        });
+        let query_rows = |rows: &[Vec<char>; 2]| {
+            rows.each_ref()
+                .map(|row| row[query.clone()].iter().collect::<String>())
+        };
+
+        for (mode, overlay) in [
+            (InputMode::Filter, OverlayMode::None),
+            (InputMode::Find, OverlayMode::None),
+            (InputMode::Normal, OverlayMode::Devices),
+        ] {
+            let bytes = RefCell::new(Vec::new());
+            let mut terminal = recording_terminal(&bytes, width);
+            terminal
+                .draw(|frame| draw(frame, InputMode::Normal, OverlayMode::None))
+                .unwrap();
+            bytes.borrow_mut().clear();
+            terminal.draw(|frame| draw(frame, mode, overlay)).unwrap();
+            terminal
+                .draw(|frame| draw(frame, InputMode::Normal, OverlayMode::None))
+                .unwrap();
+
+            // Start with the normal layout in place to isolate the mode-change diffs.
+            // The device discovery check below also replays the initial header.
+            let mut after = before.clone();
+            replay_header_writes(&bytes.borrow(), &mut after);
+            assert_eq!(
+                query_rows(&after),
+                query_rows(&before),
+                "width={width} {mode:?} {overlay:?}"
+            );
+        }
+
+        let devices = three_devices();
+        let draw_startup = |frame: &mut ratatui::Frame, devices: &[DeviceLogDevice]| {
+            let mut view = disconnected_view(&input, &stream);
+            view.devices = devices;
+            render_app_with_device_panels(
+                frame,
+                view,
+                &WindowDecorations::default(),
+                DevicePanelView {
+                    active_streams: 0,
+                    sources: None,
+                },
+            );
+        };
+        let bytes = RefCell::new(Vec::new());
+        let mut terminal = recording_terminal(&bytes, width);
+        terminal.draw(|frame| draw_startup(frame, &[])).unwrap();
+        terminal
+            .draw(|frame| draw_startup(frame, &devices))
+            .unwrap();
+        baseline
+            .draw(|frame| draw_startup(frame, &devices))
+            .unwrap();
+        let mut after = [0, 1].map(|_| vec![' '; usize::from(width)]);
+        replay_header_writes(&bytes.borrow(), &mut after);
+        let actual = after.map(|row| row.iter().collect::<String>());
+        let expected = [0, 1].map(|y| {
+            (0..width)
+                .map(|x| baseline.backend().buffer()[(x, y)].symbol())
+                .collect::<String>()
+        });
+        assert_eq!(actual, expected, "width={width} device discovery");
+    }
+}
+
+#[cfg(unix)]
+fn replay_header_writes(bytes: &[u8], rows: &mut [Vec<char>; 2]) {
+    let mut chars = std::str::from_utf8(bytes).unwrap().chars();
+    let (mut x, mut y) = (0, 0);
+    while let Some(symbol) = chars.next() {
+        if symbol == '\x1b' {
+            assert_eq!(chars.next(), Some('['));
+            let mut parameters = String::new();
+            let command = loop {
+                let char = chars.next().expect("CSI command terminator");
+                if ('@'..='~').contains(&char) {
+                    break char;
+                }
+                parameters.push(char);
+            };
+            match command {
+                'H' => {
+                    let (row, column) = parameters.split_once(';').unwrap();
+                    (x, y) = (
+                        column.parse::<usize>().unwrap() - 1,
+                        row.parse::<usize>().unwrap() - 1,
+                    );
+                }
+                'm' | 'h' | 'l' => {}
+                _ => panic!("unexpected Crossterm command: {parameters}{command}"),
+            }
+        } else {
+            // Reproduce the tested width policy for these header glyphs.
+            // The rest of this fixture advances one cell per character.
+            let wide = matches!(symbol, '·' | '↑' | '↓');
+            if let Some(row) = rows.get_mut(y) {
+                if let Some(cell) = row.get_mut(x) {
+                    *cell = symbol;
+                }
+                if wide {
+                    if let Some(cell) = row.get_mut(x + 1) {
+                        *cell = ' ';
+                    }
+                }
+            }
+            x += 1 + usize::from(wide);
         }
     }
 }

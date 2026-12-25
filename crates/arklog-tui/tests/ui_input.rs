@@ -12,12 +12,38 @@ use ratatui::{
 struct UnusedClipboard;
 
 #[test]
+fn caret_and_suggestion_agree_on_the_end_of_a_joined_emoji() {
+    use ratatui::backend::Backend;
+
+    let mut view = TextInputView::at_end("A👩‍💻中e\u{301}");
+    view.suggestion = Some("Z");
+    let mut terminal = render_input(view, 110);
+    let cursor = terminal.backend_mut().get_cursor_position().unwrap();
+
+    assert_eq!(terminal.backend().buffer()[cursor].symbol(), "Z");
+}
+
+#[test]
+fn editor_moves_one_visible_character_per_key_across_a_joined_emoji() {
+    use ratatui::backend::Backend;
+
+    let mut input = TextInput::new("A👩‍💻Z");
+    let left = KeyEvent::new(KeyCode::Left, KeyModifiers::NONE);
+    for symbol in ["Z", "👩‍💻", "A"] {
+        input.handle_key(left, &mut UnusedClipboard).unwrap();
+        let mut terminal = render_input(input.view(), 110);
+        let caret = terminal.backend_mut().get_cursor_position().unwrap();
+        assert_eq!(terminal.backend().buffer()[caret].symbol(), symbol);
+    }
+}
+
+#[test]
 fn empty_filter_shows_a_muted_level_hint_without_moving_the_cursor_or_entering_text() {
     use ratatui::backend::Backend;
     let input = TextInput::new("");
     let mut terminal = render_input(input.view(), 110);
     let cells = terminal.backend().buffer().content();
-    let hint = "Regex · level:WARN";
+    let hint = "Regex: level:WARN";
     let start = cells
         .windows(hint.chars().count())
         .position(|cells| cells.iter().map(|cell| cell.symbol()).collect::<String>() == hint)

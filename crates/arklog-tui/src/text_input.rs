@@ -1,4 +1,5 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use unicode_segmentation::UnicodeSegmentation;
 
 pub(crate) const MAX_INPUT_BYTES: usize = 4 * 1024;
 
@@ -140,7 +141,7 @@ impl TextInput {
                     } else if has_word_modifier(key.modifiers) {
                         previous_word_boundary(&self.text, self.cursor)
                     } else {
-                        previous_char_boundary(&self.text, self.cursor)
+                        previous_grapheme_boundary(&self.text, self.cursor)
                     };
                     self.anchor = Some(start);
                     self.replace_selection("");
@@ -156,7 +157,7 @@ impl TextInput {
                     } else if has_word_modifier(key.modifiers) {
                         next_word_boundary(&self.text, self.cursor)
                     } else {
-                        next_char_boundary(&self.text, self.cursor)
+                        next_grapheme_boundary(&self.text, self.cursor)
                     };
                     self.anchor = Some(end);
                     self.replace_selection("");
@@ -169,7 +170,7 @@ impl TextInput {
                 } else if has_word_modifier(key.modifiers) {
                     previous_word_boundary(&self.text, self.cursor)
                 } else {
-                    previous_char_boundary(&self.text, self.cursor)
+                    previous_grapheme_boundary(&self.text, self.cursor)
                 };
                 self.move_cursor(position, selecting);
                 return Ok(true);
@@ -180,7 +181,7 @@ impl TextInput {
                 } else if has_word_modifier(key.modifiers) {
                     next_word_boundary(&self.text, self.cursor)
                 } else {
-                    next_char_boundary(&self.text, self.cursor)
+                    next_grapheme_boundary(&self.text, self.cursor)
                 };
                 self.move_cursor(position, selecting);
                 return Ok(true);
@@ -217,7 +218,15 @@ impl TextInput {
         }
         self.push_undo();
         self.text.replace_range(start..end, &replacement);
-        self.cursor = start + replacement.len();
+        let byte = start + replacement.len();
+        self.cursor = if byte == self.text.len() {
+            byte
+        } else {
+            self.text
+                .grapheme_indices(true)
+                .find_map(|(index, _)| (index >= byte).then_some(index))
+                .unwrap_or(self.text.len())
+        };
         self.anchor = None;
     }
 
@@ -308,16 +317,16 @@ fn push_bounded(history: &mut Vec<Snapshot>, snapshot: Snapshot) {
     history.push(snapshot);
 }
 
-fn previous_char_boundary(text: &str, cursor: usize) -> usize {
+fn previous_grapheme_boundary(text: &str, cursor: usize) -> usize {
     text[..cursor]
-        .char_indices()
+        .grapheme_indices(true)
         .next_back()
         .map_or(0, |(index, _)| index)
 }
 
-fn next_char_boundary(text: &str, cursor: usize) -> usize {
+fn next_grapheme_boundary(text: &str, cursor: usize) -> usize {
     text[cursor..]
-        .char_indices()
+        .grapheme_indices(true)
         .nth(1)
         .map_or(text.len(), |(index, _)| cursor + index)
 }
@@ -325,14 +334,14 @@ fn next_char_boundary(text: &str, cursor: usize) -> usize {
 fn previous_word_boundary(text: &str, cursor: usize) -> usize {
     let mut position = cursor;
     while position > 0 {
-        let previous = previous_char_boundary(text, position);
+        let previous = previous_grapheme_boundary(text, position);
         if !text[previous..position].chars().all(char::is_whitespace) {
             break;
         }
         position = previous;
     }
     while position > 0 {
-        let previous = previous_char_boundary(text, position);
+        let previous = previous_grapheme_boundary(text, position);
         if text[previous..position].chars().all(char::is_whitespace) {
             break;
         }
@@ -344,14 +353,14 @@ fn previous_word_boundary(text: &str, cursor: usize) -> usize {
 fn next_word_boundary(text: &str, cursor: usize) -> usize {
     let mut position = cursor;
     while position < text.len() {
-        let next = next_char_boundary(text, position);
+        let next = next_grapheme_boundary(text, position);
         if text[position..next].chars().all(char::is_whitespace) {
             break;
         }
         position = next;
     }
     while position < text.len() {
-        let next = next_char_boundary(text, position);
+        let next = next_grapheme_boundary(text, position);
         if !text[position..next].chars().all(char::is_whitespace) {
             break;
         }

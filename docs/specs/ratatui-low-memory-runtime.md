@@ -46,7 +46,7 @@ without bound.
    Filter and rendering share the same HiLog level-field parser. Only actual
    regex matches receive filter highlighting. Escaped or grouped `level:` text
    remains an ordinary regex. Invalid levels follow existing filter errors.
-   An empty Filter editor shows a muted `Regex · level:WARN` placeholder;
+   An empty Filter editor shows a muted `Regex: level:WARN` placeholder;
    it disappears on typing and cannot be accepted with Tab or Enter. No new
    controls, rows, or key bindings are added.
 8. Changing the expression re-indexes the complete current session. Appended

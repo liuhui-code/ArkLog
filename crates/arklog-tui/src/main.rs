@@ -3,8 +3,8 @@ use std::io;
 use std::path::PathBuf;
 
 use arklog::{
-    run_memory_probe, serve_mcp, ArkLogController, ExecutionLog, McpRuntime, DEFAULT_MCP_PORT,
-    EXECUTION_LOG_MAX_BYTES, MEMORY_BUDGET_BYTES,
+    run_memory_probe, serve_mcp, ArkLogController, DisplayColumns, ExecutionLog, McpRuntime,
+    DEFAULT_MCP_PORT, EXECUTION_LOG_MAX_BYTES, MEMORY_BUDGET_BYTES,
 };
 mod app;
 mod cli_args;
@@ -13,6 +13,7 @@ use app::TerminalApp;
 
 mod mouse_capture;
 mod system_clipboard;
+mod terminal_width_probe;
 #[cfg(windows)]
 mod windows_console;
 
@@ -96,7 +97,11 @@ fn main() -> io::Result<()> {
     #[cfg(windows)]
     let _console_mode = windows_console::ConsoleModeGuard::new()?;
     let mut terminal = ratatui::try_init()?;
-    let result = app.run(&mut terminal, mcp_runtime.as_ref());
+    let result = terminal_width_probe::probe(&mut terminal, DisplayColumns::TERMINAL_SAMPLES)
+        .and_then(|measured| {
+            DisplayColumns::for_terminal(measured)
+                .run(|| app.run(&mut terminal, mcp_runtime.as_ref()))
+        });
     ratatui::try_restore()?;
     if execution_log_enabled {
         eprintln!("ArkLog execution log: {}", execution_log_path.display());

@@ -4,7 +4,7 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use arklog::{log_timestamp_ms, ArkLogController, McpRuntime};
+use arklog::{ArkLogController, McpRuntime};
 use arklog_core::{DeviceLogOutputBatch, HdcClient};
 use serde::Serialize;
 
@@ -12,6 +12,7 @@ const OUTPUT_CAPACITY: usize = 8;
 const PUMP_INTERVAL: Duration = Duration::from_millis(10);
 const OUTPUT_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 static INTERRUPT: AtomicI32 = AtomicI32::new(0);
+type OutputBatch = (DeviceLogOutputBatch, Vec<Option<i64>>);
 
 pub(crate) fn run(executable: String, port: Option<u16>, jsonl: bool) -> io::Result<()> {
     install_interrupt_handler()?;
@@ -27,8 +28,8 @@ pub(crate) fn run(executable: String, port: Option<u16>, jsonl: bool) -> io::Res
     let capture = capture_until_stopped(&mut collector, runtime.as_ref(), &mut output);
     let mut output_complete = true;
     let deadline = Instant::now() + OUTPUT_DRAIN_TIMEOUT;
-    let cleanup = collector.stop_output(|batch| {
-        output_complete &= output.offer_before(batch, deadline);
+    let cleanup = collector.stop_timestamped_output(|batch, timestamps| {
+        output_complete &= output.offer_before((batch, timestamps), deadline);
     });
     let written = output.finish();
     drop(runtime);
@@ -71,8 +72,8 @@ fn capture_until_stopped(
                 break;
             }
             let count = collector
-                .drain_output(runtime.is_some(), |batch| {
-                    output.offer(batch);
+                .drain_timestamped_output(runtime.is_some(), |batch, timestamps| {
+                    output.offer((batch, timestamps));
                 })
                 .map_err(io::Error::other)?;
             if count == 0 {
@@ -85,8 +86,8 @@ fn capture_until_stopped(
 }
 
 struct Output {
-    sender: SyncSender<DeviceLogOutputBatch>,
-    pending: Option<DeviceLogOutputBatch>,
+    sender: SyncSender<OutputBatch>,
+    pending: Option<OutputBatch>,
     writer: JoinHandle<io::Result<()>>,
 }
 
@@ -105,7 +106,7 @@ impl Output {
         self.writer.is_finished()
     }
 
-    fn offer(&mut self, batch: DeviceLogOutputBatch) -> bool {
+    fn offer(&mut self, batch: OutputBatch) -> bool {
         if self.pending.is_some() && !self.flush_pending() {
             return false;
         }
@@ -114,7 +115,7 @@ impl Output {
         true
     }
 
-    fn offer_before(&mut self, batch: DeviceLogOutputBatch, deadline: Instant) -> bool {
+    fn offer_before(&mut self, batch: OutputBatch, deadline: Instant) -> bool {
         while self.pending.is_some() && !self.finished() && Instant::now() < deadline {
             if self.flush_pending() {
                 break;
@@ -172,18 +173,18 @@ struct OutputRecord<'a> {
     text: &'a str,
 }
 
-fn write_output(receiver: Receiver<DeviceLogOutputBatch>, jsonl: bool) -> io::Result<()> {
+fn write_output(receiver: Receiver<OutputBatch>, jsonl: bool) -> io::Result<()> {
     let mut output = BufWriter::new(io::stdout().lock());
     let mut seq = 0;
-    for batch in receiver {
-        for text in batch.lines {
+    for (batch, timestamps) in receiver {
+        for (text, timestamp_ms) in batch.lines.into_iter().zip(timestamps) {
             if jsonl {
                 serde_json::to_writer(
                     &mut output,
                     &OutputRecord {
                         device_id: &batch.device_id,
                         seq,
-                        timestamp_ms: log_timestamp_ms(&text),
+                        timestamp_ms,
                         text: &text,
                     },
                 )

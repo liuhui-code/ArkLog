@@ -2,7 +2,7 @@ use arklog_core::{DeviceFaultLogFetchResult, DeviceLogDevice};
 use ratatui::{
     layout::{Constraint, Layout, Rect},
     text::{Line, Span},
-    widgets::{Block, Paragraph},
+    widgets::Block,
     Frame,
 };
 use regex::Regex;
@@ -12,10 +12,12 @@ use crate::{
     theme, LogSelection, LogTab, StreamAction, StreamState, TextInputView,
 };
 
+pub(crate) mod cells;
 mod header;
 mod hilog_status;
 mod log_lines;
 use crate::{DecorationCache, DecorationViewport, WindowDecorations};
+use cells::{render_line, render_panel, render_text};
 use header::render_header;
 use hilog_status::render_hilog_status;
 use log_lines::styled_decorated_lines;
@@ -165,9 +167,11 @@ fn render_app_inner(
     if frame.area().width < theme::MIN_TERMINAL_WIDTH
         || frame.area().height < theme::MIN_TERMINAL_HEIGHT
     {
-        frame.render_widget(
-            Paragraph::new(theme::MIN_TERMINAL_MESSAGE).block(theme::panel(" TERMINAL TOO SMALL ")),
+        render_panel(
+            frame,
             frame.area(),
+            " TERMINAL TOO SMALL ",
+            theme::MIN_TERMINAL_MESSAGE,
         );
         return;
     }
@@ -187,9 +191,11 @@ fn render_app_inner(
 
 fn render_devices(frame: &mut Frame, area: Rect, view: &AppView<'_>) {
     if view.devices.is_empty() {
-        frame.render_widget(
-            Paragraph::new(view.connection_status).block(theme::panel(" CONNECTED DEVICES · 0 ")),
+        render_panel(
+            frame,
             area,
+            " CONNECTED DEVICES · 0 ",
+            view.connection_status,
         );
         return;
     }
@@ -210,11 +216,7 @@ fn render_devices(frame: &mut Frame, area: Rect, view: &AppView<'_>) {
             let selected = index == view.selected_device;
             Line::from(vec![
                 Span::styled(
-                    if selected {
-                        theme::SELECTED_ROW_MARKER
-                    } else {
-                        theme::UNSELECTED_ROW_MARKER
-                    },
+                    theme::selected_device_marker(selected),
                     theme::text(theme::Tone::Info),
                 ),
                 Span::styled(
@@ -233,12 +235,14 @@ fn render_devices(frame: &mut Frame, area: Rect, view: &AppView<'_>) {
             .style(theme::selected_row(selected))
         })
         .collect::<Vec<_>>();
-    frame.render_widget(
-        Paragraph::new(rows).block(theme::panel(format!(
+    render_panel(
+        frame,
+        area,
+        format!(
             " CONNECTED DEVICES · {} · Ctrl+R refresh ",
             view.devices.len()
-        ))),
-        area,
+        ),
+        rows,
     );
 }
 
@@ -250,7 +254,7 @@ fn device_column(value: &str, width: usize) -> String {
         .map(|grapheme| grapheme.text)
         .collect();
     if visible.hidden_right {
-        column.push_str(theme::RIGHT_OVERFLOW_MARKER);
+        column.push_str(theme::right_overflow_marker());
     }
     let padding = width.saturating_sub(display_width(&column) as usize);
     column.push_str(&" ".repeat(padding));
@@ -293,7 +297,8 @@ fn render_hilog(
             break;
         }
     }
-    let mut panel = theme::panel("");
+    let mut panel = theme::panel();
+    let mut bottom_title = None;
     if let Some(panels) = panels {
         if panels.sources.is_none() {
             panel = panel.padding(theme::hilog_body_padding());
@@ -305,9 +310,14 @@ fn render_hilog(
         } else {
             theme::padded_panel_label(device)
         };
-        panel = panel.title_bottom(theme::panel_title(title));
+        bottom_title = Some(theme::panel_title(title));
     }
-    frame.render_widget(Paragraph::new(lines).block(panel), area);
+    let content = panel.inner(area);
+    frame.render_widget(panel, area);
+    if let Some(title) = bottom_title {
+        render_line(frame, theme::panel_bottom_border(area), &title);
+    }
+    render_text(frame, content, lines);
     render_hilog_status(frame, area, view, decorations);
 }
 
@@ -336,24 +346,18 @@ fn source_column(source: Option<&str>, devices: &[DeviceLogDevice], width: u16) 
     format!(
         "{label}{:padding$}{}",
         "",
-        theme::LOG_SOURCE_SEPARATOR,
+        theme::log_source_separator(),
         padding = padding as usize
     )
 }
 
 fn render_fault_log(frame: &mut Frame, area: Rect, view: &AppView<'_>) {
     let Some(result) = view.fault_result else {
-        frame.render_widget(
-            Paragraph::new(view.fault_status).block(theme::panel(" FAULT LOG ")),
-            area,
-        );
+        render_panel(frame, area, " FAULT LOG ", view.fault_status);
         return;
     };
     if result.entries.is_empty() {
-        frame.render_widget(
-            Paragraph::new(result.message.as_str()).block(theme::panel(" FAULT LOG ")),
-            area,
-        );
+        render_panel(frame, area, " FAULT LOG ", result.message.as_str());
         return;
     }
     let [list, inspector] = Layout::horizontal([
@@ -380,7 +384,7 @@ fn render_fault_log(frame: &mut Frame, area: Rect, view: &AppView<'_>) {
             )
         })
         .collect::<Vec<_>>();
-    frame.render_widget(Paragraph::new(rows).block(theme::panel(" ENTRIES ")), list);
+    render_panel(frame, list, " ENTRIES ", rows);
     let raw = &result.entries[selected].raw;
     let inspector_height = theme::panel_content_height(inspector.height);
     let visible_raw = raw
@@ -389,9 +393,11 @@ fn render_fault_log(frame: &mut Frame, area: Rect, view: &AppView<'_>) {
         .take(inspector_height)
         .map(|line| Line::raw(line.to_string()))
         .collect::<Vec<_>>();
-    frame.render_widget(
-        Paragraph::new(visible_raw).block(theme::panel(" RAW DIAGNOSTIC · PgUp/PgDn inspect ")),
+    render_panel(
+        frame,
         inspector,
+        " RAW DIAGNOSTIC · PgUp/PgDn inspect ",
+        visible_raw,
     );
 }
 

@@ -21,16 +21,23 @@ of the collector. Queries against an absent runtime return `isError: true`.
   RFC 3339 with `Z`/offset, `YYYY-MM-DD HH:mm[:ss[.fraction]]`,
   `YYYY-MM-DDTHH:mm[:ss[.fraction]]`, `YYYY/MM/DD HH:mm[:ss[.fraction]]`,
   and date-only `YYYY-MM-DD` / `YYYY/MM/DD`. Calendar strings without an offset
-  use the runtime host's local timezone; ambiguous/nonexistent DST times fail
+  use the collector's `ARKLOG_LOG_UTC_OFFSET` (when set) or its host's local
+  timezone. Ambiguous/nonexistent DST times fail
   with guidance to supply an explicit offset. Dates mean midnight for both
   bounds; end dates are not expanded to end-of-day. Sub-millisecond digits are
   truncated. Integer values/strings always mean milliseconds, never guessed
   seconds. Calendar strings require a year; the current year is never inferred.
   Bounds may mix formats.
-- The collector runs `hdc -t <device> hilog -v epoch`. HiLog prints device Unix
-  seconds with millisecond precision; integer arithmetic converts that prefix
-  to Unix milliseconds. No host timezone/year or ingestion time is substituted
-  for raw log timestamps.
+- The collector runs `hdc -t <device> hilog -v epoch`. Integer arithmetic
+  converts device epoch seconds to Unix milliseconds without any timezone
+  adjustment. If the device emits `MM-DD HH:mm:ss.mmm`, the collector resolves
+  it in the same timezone it uses for offset-free query bounds. It selects the
+  nearest calendar date in the year before, at, or after the device's latest
+  usable timestamp advanced by elapsed capture time. Before the first usable
+  timestamp, it uses the observation time.
+  This is an inference for live streams and nearby buffered records. An ambiguous
+  or invalid local timestamp stays unknown. A delayed record never rewinds the
+  reference. The stream JSONL and both indexes share the resolved timestamp.
   Time ranges may cross years. Inverted bounds, floats and invalid formats fail.
   The range query skips records with unparseable timestamps.
 - `arklog_has_logs`: required case-insensitive `regex`, optional Unix millisecond

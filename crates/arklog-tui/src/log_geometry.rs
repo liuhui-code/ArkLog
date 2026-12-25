@@ -1,11 +1,9 @@
 use std::collections::VecDeque;
 use std::ops::Range;
 
+use crate::{display_columns::display_glyph, theme};
 use regex::RegexBuilder;
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
-
-use crate::theme;
 
 #[derive(Clone, Debug)]
 pub(crate) struct VisibleGrapheme {
@@ -116,7 +114,7 @@ pub(crate) fn grapheme_width(grapheme: &str, column: u64) -> u64 {
     if grapheme == "\t" {
         theme::LOG_TAB_STOP_CELLS - column % theme::LOG_TAB_STOP_CELLS
     } else {
-        UnicodeWidthStr::width(grapheme) as u64
+        u64::from(display_glyph(grapheme).width)
     }
 }
 

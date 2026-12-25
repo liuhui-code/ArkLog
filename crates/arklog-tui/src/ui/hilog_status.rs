@@ -1,9 +1,9 @@
 use ratatui::{
     layout::{Constraint, Layout, Rect},
-    widgets::Paragraph,
     Frame,
 };
 
+use super::cells::render_line;
 use crate::{theme, AppView, WindowDecorations};
 
 pub(super) fn render_hilog_status(
@@ -43,7 +43,7 @@ pub(super) fn render_hilog_status(
 
     let visible_text = visible_label(view.visible_count, view.raw_count, visible.width);
     let visible_text = theme::panel_title(theme::padded_panel_label(&visible_text)).right_aligned();
-    frame.render_widget(Paragraph::new(visible_text), visible);
+    render_line(frame, visible, &visible_text);
 
     let (position, matches) = view.find_status;
     let exact = format!("FIND {position}/{matches}");
@@ -65,7 +65,7 @@ fn render_label(frame: &mut Frame, area: Rect, label: &str) {
     } else {
         theme::panel_title(label)
     };
-    frame.render_widget(Paragraph::new(line), area);
+    render_line(frame, area, &line);
 }
 
 fn render_activity(frame: &mut Frame, area: Rect, decorations: &WindowDecorations) {

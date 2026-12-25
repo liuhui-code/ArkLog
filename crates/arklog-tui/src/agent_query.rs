@@ -4,10 +4,11 @@ use std::io::{self, BufReader, Seek, SeekFrom};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone};
+use chrono::{DateTime, NaiveDate, NaiveDateTime};
 use regex::RegexBuilder;
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::log_timestamp::LogTimezone;
 use crate::session_store::{
     read_next_record, read_next_u64, read_record_body, RawIndexEntry, SessionDirectory,
 };
@@ -60,10 +61,8 @@ fn parse_time_bound(text: &str) -> Result<i64, &'static str> {
         })
     })
     .ok_or("invalid time: expected Unix millisecond integer, RFC3339, YYYY-MM-DD[ HH:mm[:ss[.fraction]]] or YYYY/MM/DD[ HH:mm[:ss[.fraction]]]")?;
-    Local
-        .from_local_datetime(&local)
-        .single()
-        .map(|time| time.timestamp_millis())
+    LogTimezone::configured()?
+        .resolve_local(local)
         .ok_or("ambiguous or nonexistent local time; supply RFC3339 with an explicit UTC offset")
 }
 
@@ -140,7 +139,7 @@ impl LogSnapshot {
         self.visit_range(query, |_, record| emit(record))
     }
 
-    fn visit_range(
+    pub(crate) fn visit_range(
         &self,
         query: &LogQuery,
         mut emit: impl FnMut(i64, LogRecord) -> io::Result<()>,
@@ -215,31 +214,4 @@ impl LogSnapshot {
         }
         Ok(false)
     }
-}
-
-pub fn log_time(text: &str) -> Option<i64> {
-    parse_epoch_millis(text.split_whitespace().next()?)
-}
-
-// HiLog `-v epoch` prints Unix seconds with three decimal places. Use integer
-// arithmetic so boundary comparisons never lose a millisecond to float rounding.
-pub(crate) fn parse_epoch_millis(token: &str) -> Option<i64> {
-    let (seconds, fraction) = token.split_once('.')?;
-    let digits = seconds.strip_prefix('-').unwrap_or(seconds);
-    if digits.is_empty()
-        || !digits.bytes().all(|byte| byte.is_ascii_digit())
-        || fraction.len() != 3
-        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-    {
-        return None;
-    }
-    let seconds = seconds.parse::<i128>().ok()?;
-    let fraction = fraction.parse::<i128>().ok()?;
-    let base = seconds.checked_mul(1000)?;
-    let millis = if token.starts_with('-') {
-        base.checked_sub(fraction)?
-    } else {
-        base.checked_add(fraction)?
-    };
-    i64::try_from(millis).ok()
 }

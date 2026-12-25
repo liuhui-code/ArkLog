@@ -150,39 +150,38 @@ impl TerminalApp {
                         diagnostics.record_clear_frame_started();
                     }
                 }
-                let size = terminal.size()?;
-                let show_sources = self.show_device_sources();
-                let geometry = app_layout_with_sources(size.into(), show_sources);
-                self.viewport_height = geometry.log_content_height;
-                self.controller
-                    .state_mut()
-                    .set_viewport_size(geometry.log_content_width, geometry.log_content_height);
-                let window = self.controller.state_mut().display_window()?;
-                let window_start = window.start_record;
-                let window_start_cell = window.start_cell;
-                let lines = window.records;
-                let sources = if show_sources {
-                    Some(
-                        self.controller
-                            .state_mut()
-                            .visible_sources(window_start, lines.len())?,
-                    )
-                } else {
-                    None
-                };
-                let mut decorations = self.decorations.prepare(
-                    &lines,
-                    window_start,
-                    DecorationViewport {
-                        width: geometry.log_content_width,
-                        height: geometry.log_content_height,
-                        horizontal_offset: self.controller.state().horizontal_offset(),
-                        soft_wrap: self.controller.state().soft_wrap(),
-                        start_cell: window_start_cell,
-                    },
-                );
-                decorations.indexing = self.controller.state().is_indexing();
-                terminal.draw(|frame| {
+                terminal.try_draw(|frame| -> io::Result<()> {
+                    let show_sources = self.show_device_sources();
+                    let geometry = app_layout_with_sources(frame.area(), show_sources);
+                    self.viewport_height = geometry.log_content_height;
+                    self.controller
+                        .state_mut()
+                        .set_viewport_size(geometry.log_content_width, geometry.log_content_height);
+                    let window = self.controller.state_mut().display_window()?;
+                    let window_start = window.start_record;
+                    let window_start_cell = window.start_cell;
+                    let lines = window.records;
+                    let sources = if show_sources {
+                        Some(
+                            self.controller
+                                .state_mut()
+                                .visible_sources(window_start, lines.len())?,
+                        )
+                    } else {
+                        None
+                    };
+                    let mut decorations = self.decorations.prepare(
+                        &lines,
+                        window_start,
+                        DecorationViewport {
+                            width: geometry.log_content_width,
+                            height: geometry.log_content_height,
+                            horizontal_offset: self.controller.state().horizontal_offset(),
+                            soft_wrap: self.controller.state().soft_wrap(),
+                            start_cell: window_start_cell,
+                        },
+                    );
+                    decorations.indexing = self.controller.state().is_indexing();
                     let state = self.controller.state();
                     let device = self.controller.selected_device();
                     let fault_requires_panel = self.fault_requires_panel();
@@ -236,8 +235,9 @@ impl TerminalApp {
                             sources: sources.as_deref(),
                         },
                     );
+                    Ok(())
                 })?;
-                schedule.did_draw(Instant::now());
+                schedule.did_draw(frame_started);
                 if trace_clear_frame {
                     if let Some(diagnostics) = &self.diagnostics {
                         diagnostics.record_clear_frame_finished(frame_started.elapsed());
@@ -245,28 +245,34 @@ impl TerminalApp {
                 }
             }
 
-            if event::poll(schedule.event_wait(
-                capture_busy
-                    || self.decorations.has_work()
-                    || self.controller.state().is_indexing(),
-                Instant::now(),
-            ))? {
-                match event::read()? {
+            let busy = capture_busy
+                || self.decorations.has_work()
+                || self.controller.state().is_indexing();
+            let now = Instant::now();
+            let wait = if self.controller.active_device_count() > 0 {
+                schedule.capture_event_wait(busy, now)
+            } else {
+                schedule.event_wait(busy, now)
+            };
+            if event::poll(wait)? {
+                let input_changed = match event::read()? {
                     Event::Key(key)
                         if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) =>
                     {
                         self.handle_key(key);
-                        redraw.mark();
+                        true
                     }
-                    Event::Resize(_, _) => redraw.mark(),
-                    Event::Mouse(mouse) => {
-                        redraw.mark_if(self.handle_mouse(mouse, terminal.size()?.into()));
-                    }
+                    Event::Resize(_, _) => true,
+                    Event::Mouse(mouse) => self.handle_mouse(mouse, terminal.size()?.into()),
                     Event::Paste(text) if self.input_mode != InputMode::Normal => {
                         self.input.insert_text(&text);
-                        redraw.mark();
+                        true
                     }
-                    _ => {}
+                    _ => false,
+                };
+                if input_changed {
+                    redraw.mark();
+                    schedule.request_input_frame();
                 }
             }
         }

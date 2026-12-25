@@ -6,7 +6,7 @@ use crate::{
 };
 use ratatui::text::{Line, Span};
 
-// Pure rendering: layout and regex searches were prepared outside terminal.draw.
+// Layout and match ranges are prepared for the current viewport before painting.
 pub(super) fn styled_decorated_lines(
     raw: &str,
     decorations: &LogDecorations,
@@ -21,13 +21,13 @@ pub(super) fn styled_decorated_lines(
             let mut spans = Vec::new();
             if row.hidden_left {
                 spans.push(Span::styled(
-                    theme::LEFT_OVERFLOW_MARKER,
+                    theme::left_overflow_marker(),
                     theme::overflow_marker(current_find),
                 ));
             }
             if row.continuation {
                 spans.push(Span::styled(
-                    theme::WRAPPED_CONTINUATION_MARKER,
+                    theme::wrapped_continuation_marker(),
                     theme::wrapped_continuation(current_find),
                 ));
             }
@@ -41,7 +41,7 @@ pub(super) fn styled_decorated_lines(
             ));
             if row.hidden_right {
                 spans.push(Span::styled(
-                    theme::RIGHT_OVERFLOW_MARKER,
+                    theme::right_overflow_marker(),
                     theme::overflow_marker(current_find),
                 ));
             }

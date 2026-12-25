@@ -37,13 +37,14 @@ impl Host {
         self.schedule.draw_due(Instant::now())
     }
     pub fn wait(&self, busy: bool) -> Duration {
-        self.schedule.event_wait(busy, Instant::now())
+        self.schedule.capture_event_wait(busy, Instant::now())
     }
     pub fn draw(
         &mut self,
         state: &mut ArkLogState,
         terminal: &mut Terminal<TestBackend>,
     ) -> Vec<String> {
+        let frame_started = Instant::now();
         let geometry = arklog::app_layout(terminal.size().unwrap().into());
         state.set_viewport_size(geometry.log_content_width, geometry.log_content_height);
         let window = state.display_window().unwrap();
@@ -64,7 +65,7 @@ impl Host {
                 arklog::render_app_with_decorations(f, super::view(state, &window), &decorations)
             })
             .unwrap();
-        self.schedule.did_draw(Instant::now());
+        self.schedule.did_draw(frame_started);
         window.records
     }
 }

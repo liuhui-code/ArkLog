@@ -245,27 +245,33 @@ impl ArkLogController {
         retain: bool,
         mut emit: impl FnMut(DeviceLogOutputBatch),
     ) -> Result<usize, String> {
+        self.drain_timestamped_output(retain, |batch, _| emit(batch))
+    }
+
+    pub fn drain_timestamped_output(
+        &mut self,
+        retain: bool,
+        mut emit: impl FnMut(DeviceLogOutputBatch, Vec<Option<i64>>),
+    ) -> Result<usize, String> {
         let state = &mut self.state;
-        self.capture.drain(1, |batch| {
-            if retain {
-                state
-                    .store
-                    .append_device_lines(&batch.device_id, &batch.lines)
-                    .map_err(|error| error.to_string())?;
-            }
-            emit(batch);
-            Ok(())
-        })
+        self.capture
+            .drain(1, |batch| emit_batch(state, batch, retain, &mut emit))
     }
 
     pub fn stop_output(
         &mut self,
         mut emit: impl FnMut(DeviceLogOutputBatch),
     ) -> Result<(), String> {
-        self.capture.shutdown(|batch| {
-            emit(batch);
-            Ok(())
-        })
+        self.stop_timestamped_output(|batch, _| emit(batch))
+    }
+
+    pub fn stop_timestamped_output(
+        &mut self,
+        mut emit: impl FnMut(DeviceLogOutputBatch, Vec<Option<i64>>),
+    ) -> Result<(), String> {
+        let state = &mut self.state;
+        self.capture
+            .shutdown(|batch| emit_batch(state, batch, false, &mut emit))
     }
 
     pub fn refresh_devices(&mut self) -> Result<(), String> {
@@ -549,4 +555,21 @@ fn append_batch(state: &mut ArkLogState, batch: DeviceLogOutputBatch) -> Result<
         .store
         .append_device_lines(&batch.device_id, batch.lines)
         .map_err(|error| error.to_string())
+}
+
+fn emit_batch(
+    state: &mut ArkLogState,
+    batch: DeviceLogOutputBatch,
+    retain: bool,
+    emit: &mut impl FnMut(DeviceLogOutputBatch, Vec<Option<i64>>),
+) -> Result<(), String> {
+    let mut timestamps = Vec::with_capacity(batch.lines.len());
+    state
+        .store
+        .ingest_device_lines(&batch.device_id, &batch.lines, retain, |timestamp| {
+            timestamps.push(timestamp);
+        })
+        .map_err(|error| error.to_string())?;
+    emit(batch, timestamps);
+    Ok(())
 }

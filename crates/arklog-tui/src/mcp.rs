@@ -49,7 +49,7 @@ fn tools() -> Value {
     let annotations = json!({"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false});
     let time_bound = json!({
         "type":["integer","string"],
-        "description":"Inclusive time bound. Integer or integer string: Unix milliseconds (never inferred as seconds). Strings: RFC3339 with Z or UTC offset; YYYY-MM-DD HH:mm[:ss[.fraction]], YYYY-MM-DDTHH:mm[:ss[.fraction]], or YYYY/MM/DD HH:mm[:ss[.fraction]]; date-only YYYY-MM-DD or YYYY/MM/DD means midnight. Without an offset, use the ArkLog host's local timezone; ambiguous/nonexistent local times are errors. Sub-millisecond digits are truncated."
+        "description":"Inclusive time bound. Integer or integer string: Unix milliseconds (never inferred as seconds). Strings: RFC3339 with Z or UTC offset, YYYY-MM-DD HH:mm[:ss[.fraction]], YYYY-MM-DDTHH:mm[:ss[.fraction]], or YYYY/MM/DD HH:mm[:ss[.fraction]]. A date-only value means midnight. Calendar values require a year. Without an offset, use ARKLOG_LOG_UTC_OFFSET on the collector if set, or the collector's local timezone. Ambiguous and nonexistent local times are errors. Sub-millisecond digits are truncated."
     });
     let device_id = json!({"type":"string","description":"Exact HDC device ID. Required when the session has multiple devices."});
     json!({"tools":[

@@ -204,9 +204,7 @@ fn run_query(
                 })?;
                 return Ok(json!({"done":true, "next_cursor":next}));
             }
-            snapshot.query_in_capture_order(&query, |record| {
-                emit(crate::agent_query::log_time(&record.text), record)
-            })?;
+            snapshot.visit_range(&query, |timestamp, record| emit(Some(timestamp), record))?;
             return Ok(json!({"done":true}));
         }
         Some(query) => {

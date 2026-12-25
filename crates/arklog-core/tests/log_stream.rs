@@ -37,8 +37,9 @@ fn flushes_a_continuous_partial_batch_within_the_batching_budget() {
     let first_batch = sink.wait_for_first_batch(Duration::from_secs(1));
 
     assert!(
-        first_batch.lines.len() < 10,
-        "the first batch waited for the continuously arriving input to end"
+        first_batch.lines.len() <= 2,
+        "the first batch held too many 30 ms records: {:?}",
+        first_batch.lines
     );
     worker.join().expect("reader worker");
 }

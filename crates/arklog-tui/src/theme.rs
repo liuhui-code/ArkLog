@@ -1,12 +1,12 @@
-use crate::log_level::LogLevel;
+use crate::{display_columns::display_glyph, log_geometry::display_width, log_level::LogLevel};
 
 use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
+    symbols::border,
     text::Line,
-    widgets::{Block, BorderType, Padding},
+    widgets::{Block, Padding},
 };
-use unicode_width::UnicodeWidthStr;
 
 const BASE: Color = Color::Rgb(30, 30, 46);
 const TEXT: Color = Color::Rgb(205, 214, 244);
@@ -42,21 +42,17 @@ pub(crate) const DEVICE_LABEL_COLUMN_WIDTH: usize = 28;
 pub(crate) const DEVICE_STATUS_COLUMN_WIDTH: usize = 13;
 pub(crate) const DEVICE_LIST_COLUMN_GAP: usize = 2;
 pub(crate) const DEVICE_FIELD_GAP: &str = "  ";
-pub(crate) const LOG_SOURCE_SEPARATOR: &str = "│ ";
+pub(crate) const COMPACT_DEVICE_FIELD_GAP: &str = " ";
+pub(crate) const DEVICE_STATUS_MARKER: &str = "● ";
 pub(crate) const LOG_SOURCE_SEPARATOR_WIDTH: u16 = 2;
 pub(crate) const HILOG_BODY_LEFT_INSET: u16 = 2;
 const NARROW_LOG_SOURCE_WIDTH: u16 = 12;
 const WIDE_LOG_SOURCE_WIDTH: u16 = 24;
-pub(crate) const SELECTED_ROW_MARKER: &str = "▶ ";
-pub(crate) const UNSELECTED_ROW_MARKER: &str = "  ";
 pub(crate) const MIN_TERMINAL_MESSAGE: &str = "ArkLog needs at least 72 x 16 terminal cells";
-pub(crate) const FILTER_INPUT_HINT: &str = "Regex · level:WARN";
+pub(crate) const FILTER_INPUT_HINT: &str = "Regex: level:WARN";
 pub(crate) const HORIZONTAL_SCROLL_STEP_CELLS: u64 = 8;
 pub(crate) const MOUSE_SCROLL_ROWS: u64 = 3;
 pub(crate) const LOG_TAB_STOP_CELLS: u64 = 4;
-pub(crate) const LEFT_OVERFLOW_MARKER: &str = "‹";
-pub(crate) const RIGHT_OVERFLOW_MARKER: &str = "›";
-pub(crate) const WRAPPED_CONTINUATION_MARKER: &str = "↪";
 pub(crate) const OVERFLOW_MARKER_WIDTH_CELLS: u64 = 1;
 pub(crate) const WRAPPED_CONTINUATION_WIDTH_CELLS: u64 = 1;
 pub(crate) const MIN_LOG_CONTENT_WIDTH_CELLS: u64 = 1;
@@ -94,11 +90,78 @@ pub(crate) fn canvas() -> Style {
     Style::new().fg(TEXT).bg(BASE)
 }
 
-pub(crate) fn panel<'a>(title: impl Into<Line<'a>>) -> Block<'a> {
+const FIXED_COLUMN_BORDER: border::Set<'_> = border::Set {
+    top_left: "+",
+    top_right: "+",
+    bottom_left: "+",
+    bottom_right: "+",
+    vertical_left: "|",
+    vertical_right: "|",
+    horizontal_top: "-",
+    horizontal_bottom: "-",
+};
+
+pub(crate) fn panel() -> Block<'static> {
+    let rounded = border::ROUNDED;
+    let rounded_fits = [
+        rounded.top_left,
+        rounded.top_right,
+        rounded.bottom_left,
+        rounded.bottom_right,
+        rounded.vertical_left,
+        rounded.horizontal_top,
+    ]
+    .iter()
+    .all(|glyph| display_glyph(glyph).width == 1);
     Block::bordered()
-        .border_type(BorderType::Rounded)
+        .border_set(if rounded_fits {
+            rounded
+        } else {
+            FIXED_COLUMN_BORDER
+        })
         .border_style(Style::new().fg(BORDER))
-        .title(panel_title(title))
+}
+
+pub(crate) fn column_divider() -> &'static str {
+    single_column("│", "|")
+}
+
+pub(crate) fn log_source_separator() -> &'static str {
+    if column_divider() == "│" {
+        "│ "
+    } else {
+        "| "
+    }
+}
+
+pub(crate) fn selected_device_marker(selected: bool) -> &'static str {
+    if !selected {
+        "  "
+    } else if display_glyph("▶").width == 1 {
+        "▶ "
+    } else {
+        "> "
+    }
+}
+
+pub(crate) fn left_overflow_marker() -> &'static str {
+    single_column("‹", "<")
+}
+
+pub(crate) fn right_overflow_marker() -> &'static str {
+    single_column("›", ">")
+}
+
+pub(crate) fn wrapped_continuation_marker() -> &'static str {
+    single_column("↪", "\\")
+}
+
+fn single_column(preferred: &'static str, fallback: &'static str) -> &'static str {
+    if display_glyph(preferred).width == 1 {
+        preferred
+    } else {
+        fallback
+    }
 }
 
 pub(crate) fn panel_title<'a>(title: impl Into<Line<'a>>) -> Line<'a> {
@@ -116,12 +179,19 @@ pub(crate) fn panel_top_border(area: Rect) -> Rect {
     )
 }
 
+pub(crate) fn panel_bottom_border(area: Rect) -> Rect {
+    Rect {
+        y: area.bottom().saturating_sub(1),
+        ..panel_top_border(area)
+    }
+}
+
 pub(crate) fn padded_panel_label(text: &str) -> String {
     format!("{PANEL_LABEL_INSET}{text}{PANEL_LABEL_INSET}")
 }
 
 pub(crate) fn padded_panel_label_width(text: &str) -> usize {
-    text.width() + 2 * PANEL_LABEL_INSET.len()
+    display_width(text) as usize + 2 * PANEL_LABEL_INSET.len()
 }
 
 pub(crate) fn text(tone: Tone) -> Style {
@@ -183,7 +253,7 @@ pub(crate) fn panel_content_width(width: u16) -> usize {
 }
 
 pub(crate) fn panel_content_area(area: Rect) -> Rect {
-    panel("").inner(area)
+    Block::bordered().inner(area)
 }
 
 pub(crate) fn hilog_body_padding() -> Padding {

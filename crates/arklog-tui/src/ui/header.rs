@@ -1,7 +1,7 @@
 use ratatui::{
     layout::{Constraint, Layout, Rect},
     text::{Line, Span},
-    widgets::{Paragraph, Tabs},
+    widgets::Tabs,
     Frame,
 };
 
@@ -10,7 +10,10 @@ use crate::{
     StreamState,
 };
 
-use super::{AppView, DevicePanelView, InputMode, OverlayMode};
+use super::{
+    cells::{line_width, render_panel},
+    AppView, DevicePanelView, InputMode, OverlayMode,
+};
 
 pub(super) fn render_header(
     frame: &mut Frame,
@@ -56,21 +59,25 @@ pub(super) fn render_header(
     let device_content_width = theme::panel_content_width(device.width);
     let device_line = match device_label {
         Some(label) => {
-            let marker = Span::styled("● ", theme::connection_status(view.device_status));
-            let status = format!(
-                "{}{}",
-                theme::DEVICE_FIELD_GAP,
-                view.device_status.to_ascii_uppercase()
+            let marker = Span::styled(
+                theme::DEVICE_STATUS_MARKER,
+                theme::connection_status(view.device_status),
             );
+            let status = view.device_status.to_ascii_uppercase();
             let mut line = Line::from(vec![marker, Span::styled(label, theme::emphasized_text())]);
-            if line.width() + status.len() <= device_content_width {
-                line.spans.push(Span::raw(status));
+            let remaining = device_content_width.saturating_sub(line_width(&line));
+            let status_width = display_width(&status) as usize;
+            if let Some(gap) = [theme::DEVICE_FIELD_GAP, theme::COMPACT_DEVICE_FIELD_GAP]
+                .into_iter()
+                .find(|gap| gap.len() + status_width <= remaining)
+            {
+                line.spans.push(Span::raw(format!("{gap}{status}")));
             }
             line
         }
         None if panels.is_some() && view.devices.is_empty() => Line::from(vec![
             Span::styled("All", theme::emphasized_text()),
-            Span::styled(" · 0 online", theme::text(theme::Tone::Muted)),
+            Span::styled(" | 0 online", theme::text(theme::Tone::Muted)),
         ]),
         None if panels.is_some() => Line::styled("All", theme::emphasized_text()),
         None => Line::styled(
@@ -82,28 +89,30 @@ pub(super) fn render_header(
             theme::text(theme::Tone::Warning),
         ),
     };
-    let device_line = if device_line.width() <= device_content_width {
+    let device_line = if line_width(&device_line) <= device_content_width {
         device_line.centered()
     } else {
         device_line
     };
-    frame.render_widget(
-        Paragraph::new(device_line).block(theme::panel(if stale_while_live {
+    render_panel(
+        frame,
+        device,
+        if stale_while_live {
             " HDC STALE "
         } else if panels.is_some() {
             " Ctrl+D PANEL "
         } else {
             " DEVICE "
-        })),
-        device,
+        },
+        device_line,
     );
+    render_panel(frame, tabs, " LOG VIEWS | F1/F2 ", "");
     frame.render_widget(
         Tabs::new([" HiLog ", " Fault Log "])
             .select(usize::from(view.tab == LogTab::FaultLog))
-            .divider("│")
-            .highlight_style(theme::selected_tab())
-            .block(theme::panel(" LOG VIEWS · F1/F2 ")),
-        tabs,
+            .divider(theme::column_divider())
+            .highlight_style(theme::selected_tab()),
+        theme::panel_content_area(tabs),
     );
     render_query(frame, query, view, query_shows_connection);
     // Keep stream status cells fixed-width in terminals with different glyph-width settings.
@@ -146,7 +155,7 @@ pub(super) fn render_header(
         let mut line = Line::styled(stream_label, theme::strong_text(tone));
         if let Some(queued) = pending_label {
             let suffix = format!("{}{queued}", theme::DEVICE_FIELD_GAP);
-            if line.width() + suffix.len() <= width {
+            if line_width(&line) + display_width(&suffix) as usize <= width {
                 line.spans.push(Span::raw(suffix));
             } else if matches!(view.stream_state, StreamState::Error { .. }) {
                 line = Line::styled(format!("! {queued}"), theme::strong_text(tone));
@@ -159,12 +168,12 @@ pub(super) fn render_header(
         }
         (" STREAM ", line)
     };
-    let line = if line.width() <= width {
+    let line = if line_width(&line) <= width {
         line.centered()
     } else {
         line
     };
-    frame.render_widget(Paragraph::new(line).block(theme::panel(title)), stream);
+    render_panel(frame, stream, title, line);
 }
 
 fn is_connection_error(status: &str) -> bool {
@@ -178,8 +187,8 @@ fn render_query(frame: &mut Frame, area: Rect, view: &AppView<'_>, show_connecti
     let (titles, value, tone): (&[&str], _, _) = if view.overlay == OverlayMode::Devices {
         (
             &[
-                " CONNECTED DEVICES · Ctrl+R refresh · ESC CLOSE ",
-                " DEVICES · ESC CLOSE ",
+                " CONNECTED DEVICES | Ctrl+R refresh | ESC CLOSE ",
+                " DEVICES | ESC CLOSE ",
                 " DEVICES ",
             ],
             view.connection_status,
@@ -189,8 +198,8 @@ fn render_query(frame: &mut Frame, area: Rect, view: &AppView<'_>, show_connecti
         match view.input_mode {
             InputMode::Filter => (
                 &[
-                    " REGEX FILTER · TAB COMPLETE · ENTER APPLY · ↑/↓ HISTORY ",
-                    " REGEX FILTER · TAB COMPLETE · ENTER APPLY ",
+                    " REGEX FILTER | TAB COMPLETE | ENTER APPLY | UP/DOWN HISTORY ",
+                    " REGEX FILTER | TAB COMPLETE | ENTER APPLY ",
                     " REGEX FILTER ",
                 ],
                 view.input.text,
@@ -198,8 +207,8 @@ fn render_query(frame: &mut Frame, area: Rect, view: &AppView<'_>, show_connecti
             ),
             InputMode::Find => (
                 &[
-                    " FIND IN HILOG · ENTER NEXT · Ctrl+A/C/X/V/Z ",
-                    " FIND IN HILOG · ENTER NEXT ",
+                    " FIND IN HILOG | ENTER NEXT | Ctrl+A/C/X/V/Z ",
+                    " FIND IN HILOG | ENTER NEXT ",
                     " FIND HILOG ",
                 ],
                 view.input.text,
@@ -211,12 +220,12 @@ fn render_query(frame: &mut Frame, area: Rect, view: &AppView<'_>, show_connecti
                 theme::Tone::Error,
             ),
             InputMode::Normal if view.tab == LogTab::FaultLog => (
-                &[" FAULT LOG · Ctrl+R REFRESH ", " FAULT LOG "],
+                &[" FAULT LOG | Ctrl+R REFRESH ", " FAULT LOG "],
                 "Inspect raw device diagnostics",
                 theme::Tone::Muted,
             ),
             InputMode::Normal => (
-                &[" REGEX FILTER · Ctrl+E TO EDIT ", " REGEX FILTER "],
+                &[" REGEX FILTER | Ctrl+E TO EDIT ", " REGEX FILTER "],
                 if view.filter_query.is_empty() {
                     "<all raw logs>"
                 } else {
@@ -250,8 +259,10 @@ fn render_query(frame: &mut Frame, area: Rect, view: &AppView<'_>, show_connecti
     } else {
         tone
     };
-    frame.render_widget(
-        Paragraph::new(Span::styled(value, theme::text(tone))).block(theme::panel(title)),
+    render_panel(
+        frame,
         area,
+        title,
+        Line::from(Span::styled(value, theme::text(tone))),
     );
 }

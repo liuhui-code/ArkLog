@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
@@ -5,9 +6,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use chrono::Utc;
 use regex::{Regex, RegexBuilder};
 
 use crate::log_level::{log_level_field, split_level_prefix, LogLevel};
+use crate::log_timestamp::{LogTimezone, TimestampTracker};
 
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 const MAX_REGEX_BYTES: usize = 4 * 1024;
@@ -98,6 +101,9 @@ pub struct SessionLogStore {
     find_query: String,
     find: Option<Regex>,
     devices: Vec<DeviceLogIndex>,
+    log_timezone: LogTimezone,
+    unscoped_timestamps: TimestampTracker,
+    device_timestamps: HashMap<String, TimestampTracker>,
     device_scope: Option<String>,
     last_rebuild_work: QueryRebuildWork,
     query_rebuild: Option<QueryRebuild>,
@@ -105,6 +111,8 @@ pub struct SessionLogStore {
 
 impl SessionLogStore {
     pub fn new() -> io::Result<Self> {
+        let log_timezone = LogTimezone::configured()
+            .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
         let directory = create_session_directory()?;
         let (data_writer, data_reader) = create_file_pair(directory.join("raw.log"))?;
         let (raw_index_writer, raw_index_reader) = create_file_pair(directory.join("raw.idx"))?;
@@ -132,6 +140,9 @@ impl SessionLogStore {
             find_query: String::new(),
             find: None,
             devices: Vec::new(),
+            log_timezone,
+            unscoped_timestamps: TimestampTracker::default(),
+            device_timestamps: HashMap::new(),
             device_scope: None,
             last_rebuild_work: QueryRebuildWork::default(),
             query_rebuild: None,
@@ -143,8 +154,13 @@ impl SessionLogStore {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
+        let observed = Utc::now();
         for line in lines {
-            self.append_line(0, line.as_ref())?;
+            let line = line.as_ref();
+            let timestamp = self
+                .unscoped_timestamps
+                .resolve(line, self.log_timezone, observed);
+            self.append_line(0, line, timestamp)?;
         }
         Ok(())
     }
@@ -154,27 +170,59 @@ impl SessionLogStore {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
+        self.ingest_device_lines(device_id, lines, true, |_| {})
+    }
+
+    /// Resolve once for the capture stream and, when enabled, both on-disk indexes.
+    pub(crate) fn ingest_device_lines<I, S>(
+        &mut self,
+        device_id: &str,
+        lines: I,
+        retain: bool,
+        mut emit_time: impl FnMut(Option<i64>),
+    ) -> io::Result<()>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
         let mut lines = lines.into_iter().peekable();
         if lines.peek().is_none() {
             return Ok(());
         }
-        let slot = match self.device_index(device_id) {
-            Some(index) => u32::try_from(index + 1).map_err(io::Error::other)?,
-            None => {
-                let slot = u32::try_from(self.devices.len() + 1).map_err(io::Error::other)?;
-                let writer = BufWriter::new(File::create_new(self.device_index_path(slot))?);
-                self.devices.push(DeviceLogIndex {
-                    id: device_id.to_owned(),
-                    writer,
-                    count: 0,
-                });
-                slot
-            }
-        };
+        let slot = retain
+            .then(|| self.ensure_device_index(device_id))
+            .transpose()?;
+        self.device_timestamps
+            .entry(device_id.to_owned())
+            .or_default();
+        let observed = Utc::now();
         for line in lines {
-            self.append_line(slot, line.as_ref())?;
+            let line = line.as_ref();
+            let tracker = self
+                .device_timestamps
+                .get_mut(device_id)
+                .expect("device timestamp tracker");
+            let timestamp = tracker.resolve(line, self.log_timezone, observed);
+            if let Some(slot) = slot {
+                self.append_line(slot, line, timestamp)?;
+            }
+            emit_time(timestamp);
         }
         Ok(())
+    }
+
+    fn ensure_device_index(&mut self, device_id: &str) -> io::Result<u32> {
+        if let Some(index) = self.device_index(device_id) {
+            return u32::try_from(index + 1).map_err(io::Error::other);
+        }
+        let slot = u32::try_from(self.devices.len() + 1).map_err(io::Error::other)?;
+        let writer = BufWriter::new(File::create_new(self.device_index_path(slot))?);
+        self.devices.push(DeviceLogIndex {
+            id: device_id.to_owned(),
+            writer,
+            count: 0,
+        });
+        Ok(slot)
     }
 
     pub fn set_device_scope(&mut self, device_id: Option<&str>) -> io::Result<()> {
@@ -450,6 +498,8 @@ impl SessionLogStore {
         replacement.find_query.clone_from(&self.find_query);
         replacement.find.clone_from(&self.find);
         replacement.device_scope.clone_from(&self.device_scope);
+        replacement.unscoped_timestamps = std::mem::take(&mut self.unscoped_timestamps);
+        replacement.device_timestamps = std::mem::take(&mut self.device_timestamps);
         let old_session = std::mem::replace(self, replacement);
         drop(old_session);
         Ok(())
@@ -462,6 +512,12 @@ impl SessionLogStore {
             + self.filter_query.capacity()
             + self.device_scope.as_ref().map_or(0, String::capacity)
             + self.devices.capacity() * std::mem::size_of::<DeviceLogIndex>()
+            + self.device_timestamps.capacity() * std::mem::size_of::<(String, TimestampTracker)>()
+            + self
+                .device_timestamps
+                .keys()
+                .map(String::capacity)
+                .sum::<usize>()
             + self
                 .devices
                 .iter()
@@ -487,14 +543,19 @@ impl SessionLogStore {
                 .map_or(0, BufWriter::capacity)
     }
 
-    fn append_line(&mut self, device_slot: u32, line: &str) -> io::Result<()> {
+    fn append_line(
+        &mut self,
+        device_slot: u32,
+        line: &str,
+        timestamp: Option<i64>,
+    ) -> io::Result<()> {
         let data_offset = self.data_bytes;
         let data = self.data_writer.as_mut().expect("raw data writer");
         data.write_all(&(line.len() as u64).to_le_bytes())?;
         data.write_all(line.as_bytes())?;
         let entry = RawIndexEntry {
             offset: data_offset,
-            timestamp: crate::agent_query::log_time(line),
+            timestamp,
             device_slot,
         };
         entry.write(self.raw_index_writer.as_mut().expect("raw index writer"))?;

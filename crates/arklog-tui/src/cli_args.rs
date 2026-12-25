@@ -38,6 +38,8 @@ Usage: arklog query --device <ID> --start <TIME> --end <TIME> [--limit <N>] [--c
 Read one device's captured HiLog from a running ArkLog session as JSONL.
 Run arklog devices for device IDs. TIME accepts Unix milliseconds or a
 calendar date/time (including RFC 3339). Both bounds are inclusive.
+Calendar bounds require a year. Without an offset, bounds use the collector's
+local timezone or its ARKLOG_LOG_UTC_OFFSET setting (for example +08:00).
 Pages are sorted newest first. Logs with the same timestamp retain capture order.
 
   --limit     Records per page, defaults to 100 (range 1–1000)

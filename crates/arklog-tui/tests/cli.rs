@@ -13,6 +13,137 @@ impl Drop for Collector {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn cli_keeps_native_hilog_times_in_the_query_index_across_new_year() {
+    use serde_json::Value;
+    use std::fs;
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    let directory = tempfile::tempdir().unwrap();
+    let hdc = directory.path().join("hdc");
+    fs::write(
+        &hdc,
+        r#"#!/bin/sh
+if [ "$*" = 'list targets -v' ]; then
+    printf 'A USB Connected\n'
+elif [ "$*" = '-t A hilog -v epoch' ]; then
+    printf '%s\n' \
+        '1798732799.998 2058 2231 I ArkProbe/Clock epoch' \
+        '12-31 23:59:59.999 2058 2231 I ArkProbe/Clock start' \
+        '01-01 00:00:00.000 2058 2231 I ArkProbe/Clock end' \
+        '12-31 23:59:59.999 2058 2231 I ArkProbe/Clock delayed tie' \
+        '01-01 00:00:00.001 2058 2231 I ArkProbe/Clock after' \
+        '13-01 00:00:00.001 2058 2231 I ArkProbe/Clock invalid'
+    exec sleep 30
+fi
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&hdc, fs::Permissions::from_mode(0o755)).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    drop(listener);
+
+    let binary = env!("CARGO_BIN_EXE_arklog");
+    let mut collector = Collector(
+        Command::new(binary)
+            .args(["logs", "--format", "jsonl"])
+            .env("ARKLOG_HDC_PATH", &hdc)
+            .env("ARKLOG_MCP_PORT", &port)
+            .env("ARKLOG_LOG_UTC_OFFSET", "+08:00")
+            .env("TZ", "UTC")
+            .env("TMPDIR", directory.path())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let stdout = collector.0.stdout.take().unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            if send.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let emitted: Vec<Value> = (0..6)
+        .map(|_| {
+            serde_json::from_str(
+                &receive
+                    .recv_timeout(Duration::from_secs(8))
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap()
+        })
+        .collect();
+
+    let query = |start: &str, end: &str, options: &[&str]| {
+        let result = Command::new(binary)
+            .args(["query", "--device", "A", "--start", start, "--end", end])
+            .args(options)
+            .env("ARKLOG_MCP_PORT", &port)
+            .env("ARKLOG_LOG_UTC_OFFSET", "-07:00")
+            .env("TZ", "America/Los_Angeles")
+            .output()
+            .unwrap();
+        let metadata = String::from_utf8(result.stderr).unwrap();
+        assert!(result.status.success(), "{metadata}");
+        let rows: Vec<Value> = std::str::from_utf8(&result.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        (rows, metadata)
+    };
+    let start = "2026-12-31T23:59:59.999+08:00";
+    let end = "2027-01-01T00:00:00.000+08:00";
+    let (matched, _) = query(start, end, &[]);
+    let indices = |rows: &[Value]| {
+        rows.iter()
+            .map(|row| row["index"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        indices(&matched),
+        [2, 1, 3],
+        "native HiLog rows must be indexed"
+    );
+    for row in &matched {
+        let live = &emitted[row["index"].as_u64().unwrap() as usize];
+        assert_eq!(live["timestamp_ms"], row["timestamp_ms"]);
+        assert_eq!(live["text"], row["text"]);
+    }
+    assert!(emitted[5]["timestamp_ms"].is_null());
+    assert_eq!(
+        query("2026-12-31 23:59:59.999", "2027-01-01 00:00:00.000", &[]).0,
+        matched
+    );
+    assert!(query("1798732800002", "1798732800003", &[]).0.is_empty());
+    assert_eq!(
+        indices(&query("1798732799998", "1798732799998", &[]).0),
+        [0]
+    );
+    assert_eq!(indices(&query(end, end, &[]).0), [2]);
+
+    let (first, cursor) = query(start, end, &["--limit", "1"]);
+    assert_eq!(indices(&first), [2]);
+    let cursor = cursor.trim().strip_prefix("next_cursor=").unwrap();
+    let (remaining, metadata) = query(
+        "1798732799999",
+        "1798732800000",
+        &["--limit", "2", "--cursor", cursor],
+    );
+    assert_eq!(indices(&remaining), [1, 3]);
+    assert!(metadata.is_empty());
+    drop(collector);
+    reader.join().unwrap();
+}
+
 #[test]
 fn cli_help_is_available_without_hdc_or_a_terminal() {
     for (args, expected) in [
